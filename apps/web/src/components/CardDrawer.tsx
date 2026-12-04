@@ -6,13 +6,18 @@ import { api, ApiError } from '../lib/api';
 import { useToast } from '../context/ToastContext';
 import {
   appendComment,
+  moveChecklistItemOptimistic,
   patchCard,
   patchCardDetail,
   removeCard,
+  removeChecklistItemOptimistic,
   updateCardInBoard,
+  updateChecklistOptimistic,
 } from '../lib/boardCache';
 import { relativeTime, shortDate } from '../lib/format';
 import { Avatar } from './Avatar';
+import { Checklist } from './Checklist';
+import { Markdown } from './Markdown';
 import { ConfirmDialog } from './Modal';
 import { DueBadge } from './CardMeta';
 import {
@@ -67,6 +72,7 @@ export function CardDrawer({ boardId, cardId, onClose, onDeleted }: CardDrawerPr
   const [loadedCardId, setLoadedCardId] = useState<string | null>(null);
   const [comment, setComment] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [descriptionMode, setDescriptionMode] = useState<'edit' | 'preview'>('edit');
 
   useEffect(() => {
     if (detail && loadedCardId !== detail.card.id) {
@@ -236,6 +242,115 @@ export function CardDrawer({ boardId, cardId, onClose, onDeleted }: CardDrawerPr
     setLabels.mutate(next);
   };
 
+  /**
+   * Checklist edits don't bump `version` optimistically — the server does that
+   * once per request, so a quick echo still supersedes the local snapshot.
+   */
+  const patchChecklistLocally = (updater: (card: Card) => Card) => {
+    const previousDetail = qc.getQueryData<CardDetail>(detailKey);
+    const previousBoard = qc.getQueryData<BoardDetail>(boardKey);
+    if (previousDetail) {
+      qc.setQueryData<CardDetail>(detailKey, {
+        ...previousDetail,
+        card: updater(previousDetail.card),
+      });
+    }
+    if (previousBoard) {
+      qc.setQueryData<BoardDetail>(boardKey, {
+        ...previousBoard,
+        lists: previousBoard.lists.map((list) => ({
+          ...list,
+          cards: list.cards.map((card) => (card.id === cardId ? updater(card) : card)),
+        })),
+      });
+    }
+    return { previousDetail, previousBoard };
+  };
+
+  const addChecklistItem = useMutation({
+    mutationFn: (title: string) => api.addChecklistItem(cardId, { title }),
+    onMutate: async (title) => {
+      await qc.cancelQueries({ queryKey: detailKey });
+      const now = new Date().toISOString();
+      return patchChecklistLocally((card) => ({
+        ...card,
+        checklist: [
+          ...card.checklist,
+          {
+            id: `tmp_${Date.now()}`,
+            cardId,
+            title,
+            done: false,
+            rank: 'zzzzzz',
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+      }));
+    },
+    onError: (error, _title, context) => {
+      rollback(context);
+      push('error', error instanceof Error ? error.message : 'Could not add the checklist item');
+    },
+    onSuccess: (card) => applyServerCard(card),
+  });
+
+  const updateChecklistItem = useMutation({
+    mutationFn: (input: { itemId: string; patch: { title?: string; done?: boolean } }) =>
+      api.updateChecklistItem(cardId, input.itemId, input.patch),
+    onMutate: async (input) => {
+      await qc.cancelQueries({ queryKey: detailKey });
+      return patchChecklistLocally((card) =>
+        updateChecklistOptimistic(card, input.itemId, input.patch),
+      );
+    },
+    onError: (error, _input, context) => {
+      rollback(context);
+      push('error', error instanceof Error ? error.message : 'Could not update the checklist item');
+    },
+    onSuccess: (card) => applyServerCard(card),
+  });
+
+  const deleteChecklistItem = useMutation({
+    mutationFn: (itemId: string) => api.deleteChecklistItem(cardId, itemId),
+    onMutate: async (itemId) => {
+      await qc.cancelQueries({ queryKey: detailKey });
+      return patchChecklistLocally((card) => removeChecklistItemOptimistic(card, itemId));
+    },
+    onError: (error, _itemId, context) => {
+      rollback(context);
+      push('error', error instanceof Error ? error.message : 'Could not delete the checklist item');
+    },
+    onSuccess: (card) => applyServerCard(card),
+  });
+
+  const moveChecklistItem = useMutation({
+    mutationFn: (input: { itemId: string; prevItemId: string | null; nextItemId: string | null }) =>
+      api.moveChecklistItem(cardId, input.itemId, {
+        prevItemId: input.prevItemId,
+        nextItemId: input.nextItemId,
+      }),
+    onMutate: async (input) => {
+      await qc.cancelQueries({ queryKey: detailKey });
+      return patchChecklistLocally((card) =>
+        moveChecklistItemOptimistic(card, input.itemId, input.prevItemId, input.nextItemId),
+      );
+    },
+    onError: (error, _input, context) => {
+      rollback(context);
+      push('error', error instanceof Error ? error.message : 'Could not reorder the checklist');
+    },
+    onSuccess: (card) => applyServerCard(card),
+  });
+
+  const handleAddChecklistItem = async (title: string) => {
+    try {
+      await addChecklistItem.mutateAsync(title);
+    } catch {
+      // toast handled in the mutation
+    }
+  };
+
   const addComment = useMutation({
     mutationFn: (body: string) => api.createComment(cardId, { body }),
     onSuccess: (created) => {
@@ -359,22 +474,51 @@ export function CardDrawer({ boardId, cardId, onClose, onDeleted }: CardDrawerPr
                 placeholder="Card title"
               />
 
-              <label className="mt-4 block">
-                <span className="text-[10.5px] font-semibold uppercase tracking-[0.14em] text-slate-500">
-                  Description
-                </span>
-                <textarea
-                  value={description}
-                  onChange={(event) => setDescription(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) submit();
-                  }}
-                  rows={5}
-                  maxLength={10_000}
-                  placeholder="Add more context, acceptance criteria, links…"
-                  className="field mt-1.5 min-h-[7.5rem] resize-y text-[13px] leading-relaxed"
-                />
-              </label>
+              <div className="mt-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] font-semibold uppercase tracking-[0.14em] text-slate-500">
+                    Description
+                  </span>
+                  <div className="flex items-center rounded-lg border border-white/[0.08] p-0.5">
+                    {(['edit', 'preview'] as const).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setDescriptionMode(mode)}
+                        aria-pressed={descriptionMode === mode}
+                        className={`rounded-md px-2 py-0.5 text-[10.5px] font-medium capitalize transition ${
+                          descriptionMode === mode
+                            ? 'bg-white/[0.09] text-slate-200'
+                            : 'text-slate-500 hover:text-slate-300'
+                        }`}
+                      >
+                        {mode}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {descriptionMode === 'preview' ? (
+                  <div className="mt-1.5 min-h-[7.5rem] rounded-xl border border-white/[0.08] bg-ink-950/40 px-3 py-2.5">
+                    <Markdown source={description} empty="Nothing here yet." />
+                  </div>
+                ) : (
+                  <textarea
+                    value={description}
+                    onChange={(event) => setDescription(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) submit();
+                    }}
+                    rows={5}
+                    maxLength={10_000}
+                    placeholder="Add more context, acceptance criteria, links… Markdown supported."
+                    aria-label="Description"
+                    className="field mt-1.5 min-h-[7.5rem] resize-y text-[13px] leading-relaxed"
+                  />
+                )}
+                <p className="mt-1 text-[10.5px] text-slate-600">
+                  Markdown: **bold**, *italic*, `code`, lists, quotes and links.
+                </p>
+              </div>
 
               {dirty || save.isPending ? (
                 <div className="mt-2 flex items-center justify-between gap-3 rounded-xl border border-indigo-400/20 bg-indigo-400/[0.06] px-3 py-2">
@@ -496,7 +640,7 @@ export function CardDrawer({ boardId, cardId, onClose, onDeleted }: CardDrawerPr
                         aria-pressed={!detail.card.color}
                         disabled={metaBusy}
                         onClick={() => updateMeta.mutate({ color: null })}
-                        className={`flex h-6 w-6 items-center justify-center rounded-full border border-dashed text-slate-500 transition hover:text-slate-200 ${
+                        className={`flex h-5 w-5 items-center justify-center rounded-full border border-dashed text-slate-500 transition hover:text-slate-200 ${
                           !detail.card.color ? 'border-slate-300/60 text-slate-200' : 'border-white/20'
                         }`}
                       >
@@ -511,7 +655,7 @@ export function CardDrawer({ boardId, cardId, onClose, onDeleted }: CardDrawerPr
                           aria-pressed={detail.card.color === color.hex}
                           disabled={metaBusy}
                           onClick={() => updateMeta.mutate({ color: color.hex })}
-                          className={`h-6 w-6 rounded-full transition ${
+                          className={`h-5 w-5 rounded-full transition ${
                             detail.card.color === color.hex
                               ? 'ring-2 ring-white/80 ring-offset-2 ring-offset-ink-900'
                               : 'opacity-80 hover:opacity-100'
@@ -556,6 +700,19 @@ export function CardDrawer({ boardId, cardId, onClose, onDeleted }: CardDrawerPr
               </section>
 
               <section className="mt-7">
+                <Checklist
+                  items={detail.card.checklist}
+                  onAdd={handleAddChecklistItem}
+                  onToggle={(itemId, done) => updateChecklistItem.mutate({ itemId, patch: { done } })}
+                  onRename={(itemId, title) => updateChecklistItem.mutate({ itemId, patch: { title } })}
+                  onDelete={(itemId) => deleteChecklistItem.mutate(itemId)}
+                  onMove={(itemId, prevItemId, nextItemId) =>
+                    moveChecklistItem.mutate({ itemId, prevItemId, nextItemId })
+                  }
+                />
+              </section>
+
+              <section className="mt-7">
                 <div className="flex items-center gap-2">
                   <MessageIcon className="h-4 w-4 text-slate-500" />
                   <h3 className="text-[12.5px] font-semibold text-slate-200">
@@ -582,9 +739,7 @@ export function CardDrawer({ boardId, cardId, onClose, onDeleted }: CardDrawerPr
                               {relativeTime(item.createdAt)}
                             </span>
                           </div>
-                          <p className="mt-1 whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-slate-400">
-                            {item.body}
-                          </p>
+                          <Markdown source={item.body} className="mt-1 !text-[12.5px] text-slate-400" />
                         </div>
                       </li>
                     ))
@@ -611,7 +766,7 @@ export function CardDrawer({ boardId, cardId, onClose, onDeleted }: CardDrawerPr
                     }}
                     rows={2}
                     maxLength={4000}
-                    placeholder="Write a comment — Enter to send"
+                    placeholder="Write a comment — Markdown supported, Enter to send"
                     className="field min-h-[2.75rem] flex-1 resize-none text-[12.5px]"
                   />
                   <button
