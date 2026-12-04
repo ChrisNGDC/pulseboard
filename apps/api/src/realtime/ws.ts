@@ -1,0 +1,94 @@
+import type { FastifyInstance } from 'fastify';
+import type { ServerMessage } from '@pulseboard/shared';
+import { getBoardForUser } from '../lib/boards';
+import { parseCookieHeader, resolveSession, SESSION_COOKIE } from '../lib/session';
+
+const WS_OPEN = 1;
+
+export function realtimeRoutes(app: FastifyInstance): void {
+  app.get('/ws', { websocket: true }, (socket, req) => {
+    const cookies = parseCookieHeader(req.headers.cookie);
+    const user = resolveSession(app.db, cookies[SESSION_COOKIE], app.sessionSecret);
+
+    if (!user) {
+      if (socket.readyState === WS_OPEN) {
+        socket.send(
+          JSON.stringify({
+            type: 'error',
+            message: 'Not authenticated',
+            code: 'unauthorized',
+          } satisfies ServerMessage),
+        );
+      }
+      socket.close(4401, 'Unauthorized');
+      return;
+    }
+
+    const send = (message: ServerMessage) => {
+      if (socket.readyState === WS_OPEN) socket.send(JSON.stringify(message));
+    };
+
+    socket.on('message', (raw) => {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(String(raw));
+      } catch {
+        send({ type: 'error', message: 'Messages must be JSON', code: 'bad_json' });
+        return;
+      }
+
+      if (typeof parsed !== 'object' || parsed === null || !('type' in parsed)) {
+        send({ type: 'error', message: 'Missing message type', code: 'bad_message' });
+        return;
+      }
+
+      const message = parsed as { type: unknown; boardId?: unknown };
+
+      if (message.type === 'ping') {
+        send({ type: 'pong' });
+        return;
+      }
+
+      if (message.type === 'unsubscribe') {
+        app.hub.disconnect(socket);
+        return;
+      }
+
+      if (message.type === 'subscribe') {
+        if (typeof message.boardId !== 'string' || !message.boardId) {
+          send({ type: 'error', message: 'boardId is required', code: 'bad_message' });
+          return;
+        }
+
+        const board = getBoardForUser(app.db, message.boardId, user.id);
+        if (!board) {
+          send({
+            type: 'error',
+            message: 'Board not found or access denied',
+            code: 'not_found',
+          });
+          return;
+        }
+
+        const change = app.hub.subscribe(socket, board.id, user);
+        send({ type: 'ready', boardId: board.id, viewers: change.viewers });
+        return;
+      }
+
+      send({ type: 'error', message: 'Unknown message type', code: 'bad_message' });
+    });
+
+    const keepAlive = setInterval(() => {
+      if (socket.readyState === WS_OPEN) socket.ping();
+    }, 30_000);
+
+    socket.on('close', () => {
+      clearInterval(keepAlive);
+      app.hub.disconnect(socket);
+    });
+    socket.on('error', () => {
+      clearInterval(keepAlive);
+      app.hub.disconnect(socket);
+    });
+  });
+}

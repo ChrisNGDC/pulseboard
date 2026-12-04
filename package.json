@@ -1,0 +1,26 @@
+{
+  "name": "pulseboard",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build -w @pulseboard/shared && npm run build -w @pulseboard/api && npm run build -w @pulseboard/web",
+    "typecheck": "npm run typecheck -w @pulseboard/shared && npm run typecheck -w @pulseboard/api && npm run typecheck -w @pulseboard/web",
+    "test": "npm run build -w @pulseboard/shared && npm run test -w @pulseboard/api",
+    "dev": "npm run build -w @pulseboard/shared && concurrently -k -n api,web -c blue,magenta \"npm run dev -w @pulseboard/api\" \"npm run dev -w @pulseboard/web\"",
+    "db:generate": "npm run db:generate -w @pulseboard/api",
+    "db:migrate": "npm run db:migrate -w @pulseboard/api",
+    "seed": "npm run build -w @pulseboard/shared && npm run seed -w @pulseboard/api"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0",
+    "typescript": "^5.9.3"
+  },
+  "engines": {
+    "node": ">=22.12"
+  }
+}

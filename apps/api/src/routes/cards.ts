@@ -1,0 +1,300 @@
+import { randomUUID } from 'node:crypto';
+import { desc, eq } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
+import {
+  createCardInputSchema,
+  createCommentInputSchema,
+  moveCardInputSchema,
+  updateCardInputSchema,
+  type Actor,
+  type Card,
+  type Comment,
+  type KanbanList,
+} from '@pulseboard/shared';
+import { cards, comments, lists } from '../db/schema';
+import { logAndBroadcast } from '../lib/activity';
+import { getCardComments, requireBoardMembership } from '../lib/boards';
+import { badRequest, conflict, notFound } from '../lib/errors';
+import { authenticate } from '../lib/guard';
+import { rankBetweenOrBadRequest, rankForAppend } from '../lib/rank';
+
+function actorOf(user: { id: string; displayName: string }): Actor {
+  return { id: user.id, displayName: user.displayName };
+}
+
+function findList(app: FastifyInstance, listId: string): KanbanList | undefined {
+  return app.db.select().from(lists).where(eq(lists.id, listId)).get();
+}
+
+function findCard(app: FastifyInstance, cardId: string): Card | undefined {
+  return app.db.select().from(cards).where(eq(cards.id, cardId)).get();
+}
+
+function loadCard(app: FastifyInstance, cardId: string): Card {
+  const card = findCard(app, cardId);
+  if (!card) throw notFound('Card not found');
+  return card;
+}
+
+function lastCardRank(app: FastifyInstance, listId: string): string | null {
+  const row = app.db
+    .select({ rank: cards.rank })
+    .from(cards)
+    .where(eq(cards.listId, listId))
+    .orderBy(desc(cards.rank))
+    .limit(1)
+    .get();
+  return row?.rank ?? null;
+}
+
+export function cardRoutes(app: FastifyInstance): void {
+  app.addHook('preHandler', authenticate);
+
+  app.post('/api/lists/:listId/cards', async (req, reply) => {
+    const user = req.user!;
+    const { listId } = req.params as { listId: string };
+    const list = findList(app, listId);
+    if (!list) throw notFound('List not found');
+    requireBoardMembership(app.db, list.boardId, user.id);
+
+    const input = createCardInputSchema.parse(req.body);
+    const now = new Date().toISOString();
+
+    const card: Card = {
+      id: randomUUID(),
+      boardId: list.boardId,
+      listId: list.id,
+      title: input.title,
+      description: input.description ?? '',
+      rank: rankForAppend(lastCardRank(app, list.id)),
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+      createdBy: user.id,
+    };
+
+    app.db.insert(cards).values(card).run();
+
+    logAndBroadcast(app, {
+      boardId: list.boardId,
+      actor: actorOf(user),
+      type: 'card.created',
+      data: { cardId: card.id, title: card.title, listId: list.id, listTitle: list.title },
+    });
+    app.hub.broadcast(list.boardId, {
+      type: 'card.created',
+      boardId: list.boardId,
+      card,
+      actor: actorOf(user),
+    });
+
+    return reply.code(201).send({ card });
+  });
+
+  app.get('/api/cards/:cardId', async (req) => {
+    const { cardId } = req.params as { cardId: string };
+    const card = loadCard(app, cardId);
+    requireBoardMembership(app.db, card.boardId, req.user!.id);
+
+    const list = findList(app, card.listId);
+    if (!list) throw notFound('List not found');
+
+    return { card, list, comments: getCardComments(app.db, card.id) };
+  });
+
+  app.patch('/api/cards/:cardId', async (req) => {
+    const user = req.user!;
+    const { cardId } = req.params as { cardId: string };
+    const card = loadCard(app, cardId);
+    requireBoardMembership(app.db, card.boardId, user.id);
+
+    const input = updateCardInputSchema.parse(req.body);
+    if (input.baseVersion !== card.version) {
+      throw conflict(card);
+    }
+
+    const updated = app.db
+      .update(cards)
+      .set({
+        title: input.title ?? card.title,
+        description: input.description ?? card.description,
+        version: card.version + 1,
+        updatedAt: new Date().toISOString(),
+      })
+      .where(eq(cards.id, card.id))
+      .returning()
+      .get();
+
+    const changed = [
+      ...(input.title !== undefined ? ['title'] : []),
+      ...(input.description !== undefined ? ['description'] : []),
+    ];
+
+    logAndBroadcast(app, {
+      boardId: card.boardId,
+      actor: actorOf(user),
+      type: 'card.updated',
+      data: { cardId: card.id, title: updated.title, fields: changed },
+    });
+    app.hub.broadcast(card.boardId, {
+      type: 'card.updated',
+      boardId: card.boardId,
+      card: updated,
+      actor: actorOf(user),
+    });
+
+    return { card: updated };
+  });
+
+  app.post('/api/cards/:cardId/move', async (req) => {
+    const user = req.user!;
+    const { cardId } = req.params as { cardId: string };
+    const card = loadCard(app, cardId);
+    requireBoardMembership(app.db, card.boardId, user.id);
+
+    const input = moveCardInputSchema.parse(req.body);
+
+    const targetList = findList(app, input.toListId);
+    if (!targetList) throw notFound('Target list not found');
+    if (targetList.boardId !== card.boardId) {
+      throw badRequest('Cards cannot move across boards');
+    }
+
+    if (input.baseVersion !== card.version) {
+      throw conflict(card);
+    }
+
+    if (input.prevCardId === card.id || input.nextCardId === card.id) {
+      throw badRequest('A card cannot be its own neighbour');
+    }
+
+    const prev = input.prevCardId ? findCard(app, input.prevCardId) : undefined;
+    const next = input.nextCardId ? findCard(app, input.nextCardId) : undefined;
+    if (input.prevCardId && (!prev || prev.listId !== targetList.id)) {
+      throw badRequest('Previous card must be in the target list');
+    }
+    if (input.nextCardId && (!next || next.listId !== targetList.id)) {
+      throw badRequest('Next card must be in the target list');
+    }
+
+    const rank = rankBetweenOrBadRequest(prev?.rank ?? null, next?.rank ?? null);
+    const fromList = findList(app, card.listId);
+
+    const updated = app.db
+      .update(cards)
+      .set({
+        listId: targetList.id,
+        rank,
+        version: card.version + 1,
+        updatedAt: new Date().toISOString(),
+      })
+      .where(eq(cards.id, card.id))
+      .returning()
+      .get();
+
+    logAndBroadcast(app, {
+      boardId: card.boardId,
+      actor: actorOf(user),
+      type: 'card.moved',
+      data: {
+        cardId: card.id,
+        title: updated.title,
+        fromListId: card.listId,
+        fromListTitle: fromList?.title ?? '',
+        toListId: targetList.id,
+        toListTitle: targetList.title,
+      },
+    });
+    app.hub.broadcast(card.boardId, {
+      type: 'card.moved',
+      boardId: card.boardId,
+      card: updated,
+      fromListId: card.listId,
+      toListId: targetList.id,
+      actor: actorOf(user),
+    });
+
+    return { card: updated };
+  });
+
+  app.delete('/api/cards/:cardId', async (req) => {
+    const user = req.user!;
+    const { cardId } = req.params as { cardId: string };
+    const card = loadCard(app, cardId);
+    requireBoardMembership(app.db, card.boardId, user.id);
+
+    app.db.delete(cards).where(eq(cards.id, card.id)).run();
+
+    logAndBroadcast(app, {
+      boardId: card.boardId,
+      actor: actorOf(user),
+      type: 'card.deleted',
+      data: { cardId: card.id, title: card.title, listId: card.listId },
+    });
+    app.hub.broadcast(card.boardId, {
+      type: 'card.deleted',
+      boardId: card.boardId,
+      cardId: card.id,
+      listId: card.listId,
+      title: card.title,
+      actor: actorOf(user),
+    });
+
+    return { ok: true };
+  });
+
+  app.post('/api/cards/:cardId/comments', async (req, reply) => {
+    const user = req.user!;
+    const { cardId } = req.params as { cardId: string };
+    const card = loadCard(app, cardId);
+    requireBoardMembership(app.db, card.boardId, user.id);
+
+    const input = createCommentInputSchema.parse(req.body);
+    const commentId = randomUUID();
+    const createdAt = new Date().toISOString();
+
+    app.db
+      .insert(comments)
+      .values({
+        id: commentId,
+        cardId: card.id,
+        boardId: card.boardId,
+        authorId: user.id,
+        body: input.body,
+        createdAt,
+      })
+      .run();
+
+    const comment: Comment = {
+      id: commentId,
+      cardId: card.id,
+      boardId: card.boardId,
+      authorId: user.id,
+      authorName: user.displayName,
+      body: input.body,
+      createdAt,
+    };
+
+    logAndBroadcast(app, {
+      boardId: card.boardId,
+      actor: actorOf(user),
+      type: 'comment.created',
+      data: { cardId: card.id, cardTitle: card.title, commentId },
+    });
+    app.hub.broadcast(card.boardId, {
+      type: 'comment.created',
+      boardId: card.boardId,
+      comment,
+      actor: actorOf(user),
+    });
+
+    return reply.code(201).send({ comment });
+  });
+
+  app.get('/api/cards/:cardId/comments', async (req) => {
+    const { cardId } = req.params as { cardId: string };
+    const card = loadCard(app, cardId);
+    requireBoardMembership(app.db, card.boardId, req.user!.id);
+    return { comments: getCardComments(app.db, card.id) };
+  });
+}
