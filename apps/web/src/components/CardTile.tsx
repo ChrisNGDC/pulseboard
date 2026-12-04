@@ -1,0 +1,86 @@
+import { useRef, type MouseEvent } from 'react';
+import { useSortable } from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
+import type { Card } from '@pulseboard/shared';
+import { Avatar } from './Avatar';
+import { GripIcon } from './icons';
+
+interface CardTileProps {
+  card: Card;
+  creatorName: string;
+  onOpen: (cardId: string) => void;
+}
+
+export function CardTile({ card, creatorName, onOpen }: CardTileProps) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: card.id,
+    data: { type: 'card', cardId: card.id, listId: card.listId },
+  });
+
+  const downPoint = useRef<{ x: number; y: number } | null>(null);
+
+  const style = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+  };
+
+  const handleClick = (event: MouseEvent) => {
+    const start = downPoint.current;
+    downPoint.current = null;
+    if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 6) return;
+    onOpen(card.id);
+  };
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={style}
+      {...attributes}
+      {...listeners}
+      role="button"
+      tabIndex={0}
+      aria-label={`Open card ${card.title}`}
+      onPointerDownCapture={(event) => {
+        downPoint.current = { x: event.clientX, y: event.clientY };
+      }}
+      onClick={handleClick}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          onOpen(card.id);
+        }
+      }}
+      className={`group/card relative cursor-pointer select-none rounded-xl border border-white/[0.07] bg-ink-850/95 p-3 shadow-sm shadow-ink-950/40 outline-none transition hover:border-indigo-400/35 hover:bg-ink-800 focus-visible:ring-2 focus-visible:ring-indigo-500/50 ${
+        isDragging ? 'opacity-30' : ''
+      }`}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <p className="text-[13.5px] font-medium leading-snug text-slate-100">{card.title}</p>
+        <GripIcon className="mt-0.5 h-4 w-4 shrink-0 text-slate-600 opacity-0 transition group-hover/card:opacity-100" />
+      </div>
+
+      {card.description ? (
+        <p className="mt-1.5 line-clamp-2 text-[12px] leading-relaxed text-slate-400">
+          {card.description}
+        </p>
+      ) : null}
+
+      <div className="mt-3 flex items-center justify-between">
+        <div className="flex items-center gap-1.5">
+          {creatorName ? (
+            <Avatar name={creatorName} size="xs" className="ring-ink-850" />
+          ) : null}
+          <span className="text-[10px] text-slate-600">
+            {creatorName ? creatorName.split(' ')[0] : ''}
+          </span>
+        </div>
+        <span
+          className="rounded-md bg-white/[0.04] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-slate-600"
+          title={`Card version ${card.version}`}
+        >
+          v{card.version}
+        </span>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,915 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  DndContext,
+  DragOverlay,
+  KeyboardSensor,
+  PointerSensor,
+  closestCorners,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+  type DragOverEvent,
+  type DragStartEvent,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  arrayMove,
+  horizontalListSortingStrategy,
+  sortableKeyboardCoordinates,
+} from '@dnd-kit/sortable';
+import type {
+  ActivityEvent,
+  BoardDetail,
+  BoardList,
+  Card,
+  CardDetail,
+  MoveCardInput,
+  ServerMessage,
+} from '@pulseboard/shared';
+import { api, ApiError } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
+import { useBoardSocket } from '../realtime/useBoardSocket';
+import {
+  findCard,
+  moveCardOptimistic,
+  removeCard,
+  removeList,
+  renameListOptimistic,
+  reorderListOptimistic,
+  upsertCard,
+  upsertList,
+} from '../lib/boardCache';
+import { Avatar, PresenceStack } from '../components/Avatar';
+import { ConnectionBadge } from '../components/ConnectionBadge';
+import { Column } from '../components/Column';
+import { CardDrawer } from '../components/CardDrawer';
+import { ActivityFeed } from '../components/ActivityFeed';
+import { ConfirmDialog } from '../components/Modal';
+import {
+  ActivityIcon,
+  AlertIcon,
+  CheckIcon,
+  ChevronLeftIcon,
+  LogOutIcon,
+  PencilIcon,
+  PlusIcon,
+  XIcon,
+} from '../components/icons';
+
+const errorMessage = (error: unknown, fallback = 'Something went wrong'): string =>
+  error instanceof Error && error.message ? error.message : fallback;
+
+function parseListIdFromOver(overId: string, board: BoardDetail): string | null {
+  if (overId.startsWith('col:')) return overId.slice(4);
+  if (overId.startsWith('list:')) return overId.slice(5);
+  return findCard(board, overId)?.listId ?? null;
+}
+
+function parseCardDropTarget(
+  overId: string,
+  board: BoardDetail,
+): { listId: string; index: number } | null {
+  if (overId.startsWith('col:') || overId.startsWith('list:')) {
+    const listId = overId.startsWith('col:') ? overId.slice(4) : overId.slice(5);
+    const list = board.lists.find((l) => l.id === listId);
+    return list ? { listId: list.id, index: list.cards.length } : null;
+  }
+  for (const list of board.lists) {
+    const index = list.cards.findIndex((card) => card.id === overId);
+    if (index >= 0) return { listId: list.id, index };
+  }
+  return null;
+}
+
+function applyMove(
+  board: BoardDetail,
+  cardId: string,
+  toListId: string,
+  index: number,
+): BoardDetail {
+  const card = findCard(board, cardId);
+  if (!card) return board;
+
+  const lists = board.lists.map((list) => ({
+    ...list,
+    cards: list.cards.filter((c) => c.id !== cardId),
+  }));
+  const target = lists.find((list) => list.id === toListId);
+  if (!target) return board;
+
+  const at = Math.max(0, Math.min(index, target.cards.length));
+  const moved: Card = { ...card, listId: toListId };
+  target.cards = [...target.cards.slice(0, at), moved, ...target.cards.slice(at)];
+  return { ...board, lists };
+}
+
+function AddListTile({
+  onAdd,
+  busy,
+}: {
+  onAdd: (title: string) => Promise<void>;
+  busy: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [title, setTitle] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const submit = async (event?: FormEvent) => {
+    event?.preventDefault();
+    const trimmed = title.trim();
+    if (!trimmed || submitting) return;
+    setSubmitting(true);
+    try {
+      await onAdd(trimmed);
+      setTitle('');
+      setOpen(false);
+    } catch {
+      // toast is raised by the caller's mutation
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="w-[19rem] shrink-0 self-start">
+      {open ? (
+        <form
+          onSubmit={submit}
+          className="rounded-2xl border border-white/[0.09] bg-ink-900/70 p-2 backdrop-blur-xl"
+        >
+          <input
+            autoFocus
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                setOpen(false);
+                setTitle('');
+              }
+            }}
+            maxLength={80}
+            placeholder="List title…"
+            className="field px-2.5 py-2 text-[13px]"
+          />
+          <div className="mt-2 flex items-center gap-1.5">
+            <button
+              type="submit"
+              className="btn-primary flex-1 px-3 py-1.5 text-xs"
+              disabled={submitting || busy || !title.trim()}
+            >
+              {submitting ? 'Adding…' : 'Add list'}
+            </button>
+            <button
+              type="button"
+              className="btn-icon h-8 w-8"
+              onClick={() => {
+                setOpen(false);
+                setTitle('');
+              }}
+              aria-label="Cancel"
+            >
+              <XIcon className="h-4 w-4" />
+            </button>
+          </div>
+        </form>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          className="flex w-full items-center gap-2 rounded-2xl border border-dashed border-white/10 px-3 py-3 text-[12.5px] font-medium text-slate-500 transition hover:border-indigo-400/30 hover:bg-white/[0.02] hover:text-slate-300"
+        >
+          <PlusIcon className="h-4 w-4" />
+          Add another list
+        </button>
+      )}
+    </div>
+  );
+}
+
+function BoardSkeleton() {
+  return (
+    <div className="flex h-dvh flex-col">
+      <div className="h-14 shrink-0 border-b border-white/[0.06] bg-ink-950/60" />
+      <div className="flex flex-1 gap-4 overflow-hidden p-4 sm:p-6">
+        {[0, 1, 2].map((i) => (
+          <div
+            key={i}
+            className="h-full w-[19rem] shrink-0 animate-pulse rounded-2xl border border-white/[0.06] bg-white/[0.02]"
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export default function BoardPage() {
+  const { boardId } = useParams<{ boardId: string }>();
+  const { user, logout } = useAuth();
+  const { push } = useToast();
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+
+  const boardKey = useMemo(() => ['board', boardId ?? ''] as const, [boardId]);
+  const activityKey = useMemo(() => ['activity', boardId ?? ''] as const, [boardId]);
+
+  const boardQuery = useQuery({
+    queryKey: boardKey,
+    queryFn: () => api.getBoard(boardId!),
+    enabled: !!boardId,
+  });
+  const board = boardQuery.data;
+
+  const [openCardId, setOpenCardId] = useState<string | null>(null);
+  const openCardRef = useRef<string | null>(null);
+  openCardRef.current = openCardId;
+
+  const [dragBoard, setDragBoard] = useState<BoardDetail | null>(null);
+  const dragBoardRef = useRef<BoardDetail | null>(null);
+  const [activeDrag, setActiveDrag] = useState<{ type: 'card' | 'list'; id: string } | null>(null);
+
+  const [activityOpen, setActivityOpen] = useState(
+    () => typeof window === 'undefined' || window.innerWidth >= 1280,
+  );
+  const [listToDelete, setListToDelete] = useState<BoardList | null>(null);
+
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState('');
+  const [savingName, setSavingName] = useState(false);
+  const cancelNameRef = useRef(false);
+
+  const view = dragBoard ?? board;
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+
+  /* ------------------------------------------------------------------ */
+  /* Mutations                                                           */
+  /* ------------------------------------------------------------------ */
+
+  const createList = useMutation({
+    mutationFn: (title: string) => api.createList(boardId!, { title }),
+    onSuccess: (list) => {
+      qc.setQueryData<BoardDetail>(boardKey, (current) =>
+        current ? upsertList(current, { ...list, cards: [] }) : current,
+      );
+    },
+    onError: (error) => push('error', errorMessage(error, 'Could not create the list')),
+  });
+
+  const reorderList = useMutation({
+    mutationFn: (input: { listId: string; prevListId: string | null; nextListId: string | null }) =>
+      api.reorderList(input.listId, {
+        prevListId: input.prevListId,
+        nextListId: input.nextListId,
+      }),
+    onMutate: async (input) => {
+      await qc.cancelQueries({ queryKey: boardKey });
+      const previous = qc.getQueryData<BoardDetail>(boardKey);
+      if (previous) {
+        qc.setQueryData<BoardDetail>(
+          boardKey,
+          reorderListOptimistic(previous, input.listId, input.prevListId, input.nextListId),
+        );
+      }
+      return { previous };
+    },
+    onError: (error, _input, context) => {
+      if (context?.previous) qc.setQueryData(boardKey, context.previous);
+      push('error', errorMessage(error, 'Could not reorder the list'));
+    },
+    onSuccess: (list) => {
+      qc.setQueryData<BoardDetail>(boardKey, (current) =>
+        current ? upsertList(current, { ...list, cards: [] }) : current,
+      );
+    },
+  });
+
+  const renameList = useMutation({
+    mutationFn: (input: { listId: string; title: string }) =>
+      api.renameList(input.listId, input.title),
+    onMutate: async (input) => {
+      await qc.cancelQueries({ queryKey: boardKey });
+      const previous = qc.getQueryData<BoardDetail>(boardKey);
+      if (previous) {
+        qc.setQueryData<BoardDetail>(boardKey, renameListOptimistic(previous, input.listId, input.title));
+      }
+      return { previous };
+    },
+    onError: (error, _input, context) => {
+      if (context?.previous) qc.setQueryData(boardKey, context.previous);
+      push('error', errorMessage(error, 'Could not rename the list'));
+    },
+    onSuccess: (list) => {
+      qc.setQueryData<BoardDetail>(boardKey, (current) =>
+        current ? upsertList(current, { ...list, cards: [] }) : current,
+      );
+    },
+  });
+
+  const deleteList = useMutation({
+    mutationFn: (listId: string) => api.deleteList(listId),
+    onMutate: async (listId) => {
+      await qc.cancelQueries({ queryKey: boardKey });
+      const previous = qc.getQueryData<BoardDetail>(boardKey);
+      const removedCardIds =
+        previous?.lists.find((list) => list.id === listId)?.cards.map((card) => card.id) ?? [];
+      if (previous) qc.setQueryData<BoardDetail>(boardKey, removeList(previous, listId));
+      return { previous, removedCardIds };
+    },
+    onError: (error, _listId, context) => {
+      if (context?.previous) qc.setQueryData(boardKey, context.previous);
+      push('error', errorMessage(error, 'Could not delete the list'));
+    },
+    onSuccess: (_data, _listId, context) => {
+      context?.removedCardIds.forEach((id) => qc.removeQueries({ queryKey: ['card', id] }));
+      if (openCardRef.current && context?.removedCardIds.includes(openCardRef.current)) {
+        setOpenCardId(null);
+      }
+      setListToDelete(null);
+      push('success', 'List deleted');
+    },
+  });
+
+  const createCard = useMutation({
+    mutationFn: (input: { listId: string; title: string }) =>
+      api.createCard(input.listId, { title: input.title }),
+    onSuccess: (card) => {
+      qc.setQueryData<BoardDetail>(boardKey, (current) =>
+        current ? upsertCard(current, card) : current,
+      );
+    },
+    onError: (error) => push('error', errorMessage(error, 'Could not create the card')),
+  });
+
+  const moveCard = useMutation({
+    mutationFn: (input: MoveCardInput & { cardId: string }) => {
+      const { cardId, ...rest } = input;
+      return api.moveCard(cardId, rest);
+    },
+    onMutate: async (input) => {
+      await qc.cancelQueries({ queryKey: boardKey });
+      const previous = qc.getQueryData<BoardDetail>(boardKey);
+      if (previous) {
+        qc.setQueryData<BoardDetail>(
+          boardKey,
+          moveCardOptimistic(
+            previous,
+            input.cardId,
+            input.toListId,
+            input.prevCardId ?? null,
+            input.nextCardId ?? null,
+          ),
+        );
+      }
+      return { previous };
+    },
+    onError: (error, _input, context) => {
+      if (context?.previous) qc.setQueryData(boardKey, context.previous);
+      if (error instanceof ApiError && error.status === 409 && error.payload?.current) {
+        qc.setQueryData<BoardDetail>(boardKey, (current) =>
+          current ? upsertCard(current, error.payload!.current!) : current,
+        );
+        push('info', 'That card moved elsewhere — showing the latest version.');
+        return;
+      }
+      push('error', errorMessage(error, 'Could not move the card'));
+    },
+    onSuccess: (card) => {
+      qc.setQueryData<BoardDetail>(boardKey, (current) =>
+        current ? upsertCard(current, card) : current,
+      );
+    },
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* Realtime                                                            */
+  /* ------------------------------------------------------------------ */
+
+  const handleServerMessage = useCallback(
+    (message: ServerMessage) => {
+      switch (message.type) {
+        case 'card.created':
+        case 'card.updated':
+        case 'card.moved': {
+          qc.setQueryData<BoardDetail>(boardKey, (current) =>
+            current ? upsertCard(current, message.card) : current,
+          );
+          qc.setQueryData<CardDetail>(['card', message.card.id], (current) =>
+            current && current.card.version <= message.card.version
+              ? { ...current, card: message.card }
+              : current,
+          );
+          break;
+        }
+        case 'card.deleted': {
+          qc.setQueryData<BoardDetail>(boardKey, (current) =>
+            current ? removeCard(current, message.cardId) : current,
+          );
+          qc.removeQueries({ queryKey: ['card', message.cardId] });
+          if (openCardRef.current === message.cardId) setOpenCardId(null);
+          break;
+        }
+        case 'list.created':
+        case 'list.updated':
+        case 'list.moved': {
+          qc.setQueryData<BoardDetail>(boardKey, (current) =>
+            current ? upsertList(current, { ...message.list, cards: [] }) : current,
+          );
+          break;
+        }
+        case 'list.deleted': {
+          const current = qc.getQueryData<BoardDetail>(boardKey);
+          const removed =
+            current?.lists.find((list) => list.id === message.listId)?.cards.map((c) => c.id) ?? [];
+          removed.forEach((id) => qc.removeQueries({ queryKey: ['card', id] }));
+          if (openCardRef.current && removed.includes(openCardRef.current)) setOpenCardId(null);
+          qc.setQueryData<BoardDetail>(boardKey, (snapshot) =>
+            snapshot ? removeList(snapshot, message.listId) : snapshot,
+          );
+          break;
+        }
+        case 'comment.created': {
+          qc.setQueryData<CardDetail>(['card', message.comment.cardId], (current) =>
+            current
+              ? current.comments.some((c) => c.id === message.comment.id)
+                ? current
+                : { ...current, comments: [...current.comments, message.comment] }
+              : current,
+          );
+          break;
+        }
+        case 'activity.created': {
+          qc.setQueryData<ActivityEvent[]>(activityKey, (current) => {
+            const list = current ?? [];
+            if (list.some((event) => event.id === message.activity.id)) return list;
+            return [message.activity, ...list].slice(0, 100);
+          });
+          break;
+        }
+        case 'board.deleted': {
+          qc.removeQueries({ queryKey: boardKey });
+          qc.invalidateQueries({ queryKey: ['boards'] });
+          push('info', 'This board was deleted');
+          navigate('/boards', { replace: true });
+          break;
+        }
+        case 'error': {
+          if (message.code === 'not_member' || message.code === 'board_not_found') {
+            push('error', 'You no longer have access to this board');
+            navigate('/boards', { replace: true });
+          } else if (message.code !== 'bad_message') {
+            push('error', message.message);
+          }
+          break;
+        }
+        default:
+          break;
+      }
+    },
+    [qc, boardKey, activityKey, navigate, push],
+  );
+
+  const handleReconnect = useCallback(() => {
+    qc.invalidateQueries({ queryKey: boardKey });
+    qc.invalidateQueries({ queryKey: activityKey });
+  }, [qc, boardKey, activityKey]);
+
+  const { status, viewers } = useBoardSocket(boardId, {
+    onMessage: handleServerMessage,
+    onReconnect: handleReconnect,
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* Drag and drop                                                       */
+  /* ------------------------------------------------------------------ */
+
+  const handleDragStart = (event: DragStartEvent) => {
+    if (!board) return;
+    const data = event.active.data.current as { type?: string } | undefined;
+    const id = String(event.active.id);
+    dragBoardRef.current = board;
+    setDragBoard(board);
+    setActiveDrag({ type: data?.type === 'list' ? 'list' : 'card', id });
+  };
+
+  const handleDragOver = (event: DragOverEvent) => {
+    const data = event.active.data.current as { type?: string } | undefined;
+    if (data?.type === 'list' || !event.over) return;
+
+    const activeId = String(event.active.id);
+    const current = dragBoardRef.current;
+    if (!current || activeId.startsWith('list:')) return;
+
+    const sourceList = current.lists.find((list) => list.cards.some((card) => card.id === activeId));
+    if (!sourceList) return;
+
+    const target = parseCardDropTarget(String(event.over.id), current);
+    if (!target || target.listId === sourceList.id) return;
+
+    const targetList = current.lists.find((list) => list.id === target.listId);
+    if (!targetList) return;
+
+    const card = sourceList.cards.find((c) => c.id === activeId);
+    if (!card) return;
+
+    const at = Math.min(target.index, targetList.cards.length);
+    const next: BoardDetail = {
+      ...current,
+      lists: current.lists.map((list) => {
+        if (list.id === sourceList.id) {
+          return { ...list, cards: list.cards.filter((c) => c.id !== activeId) };
+        }
+        if (list.id === targetList.id) {
+          return {
+            ...list,
+            cards: [...list.cards.slice(0, at), { ...card, listId: targetList.id }, ...list.cards.slice(at)],
+          };
+        }
+        return list;
+      }),
+    };
+
+    dragBoardRef.current = next;
+    setDragBoard(next);
+  };
+
+  const handleDragEnd = (event: DragEndEvent) => {
+    const data = event.active.data.current as { type?: string } | undefined;
+    const overId = event.over ? String(event.over.id) : null;
+    const snapshot = dragBoardRef.current;
+    dragBoardRef.current = null;
+    setDragBoard(null);
+    setActiveDrag(null);
+
+    if (!board || !overId || !view) return;
+
+    if (data?.type === 'list') {
+      const listId = String(event.active.id);
+      const targetListId = parseListIdFromOver(overId, board);
+      if (!targetListId || targetListId === listId) return;
+
+      const from = board.lists.findIndex((list) => list.id === listId);
+      const to = board.lists.findIndex((list) => list.id === targetListId);
+      if (from < 0 || to < 0 || from === to) return;
+
+      const ordered = arrayMove(board.lists, from, to);
+      const index = ordered.findIndex((list) => list.id === listId);
+      const prevListId = index > 0 ? ordered[index - 1]!.id : null;
+      const nextListId = index < ordered.length - 1 ? ordered[index + 1]!.id : null;
+      reorderList.mutate({ listId, prevListId, nextListId });
+      return;
+    }
+
+    const cardId = String(event.active.id);
+    const base = snapshot ?? board;
+    const source = board.lists.find((list) => list.cards.some((card) => card.id === cardId));
+    if (!source) return;
+
+    const target = parseCardDropTarget(overId, base);
+    if (!target) return;
+
+    const sourceIndex = source.cards.findIndex((card) => card.id === cardId);
+    const origPrevId = sourceIndex > 0 ? source.cards[sourceIndex - 1]!.id : null;
+    const origNextId = sourceIndex < source.cards.length - 1 ? source.cards[sourceIndex + 1]!.id : null;
+
+    const ordered = applyMove(base, cardId, target.listId, target.index);
+    const finalList = ordered.lists.find((list) => list.cards.some((card) => card.id === cardId));
+    if (!finalList) return;
+
+    const finalIndex = finalList.cards.findIndex((card) => card.id === cardId);
+    const prevCardId = finalIndex > 0 ? finalList.cards[finalIndex - 1]!.id : null;
+    const nextCardId =
+      finalIndex < finalList.cards.length - 1 ? finalList.cards[finalIndex + 1]!.id : null;
+
+    if (
+      source.id === finalList.id &&
+      prevCardId === origPrevId &&
+      nextCardId === origNextId
+    ) {
+      return;
+    }
+
+    const card = source.cards[sourceIndex]!;
+    moveCard.mutate({
+      cardId,
+      toListId: finalList.id,
+      prevCardId,
+      nextCardId,
+      baseVersion: card.version,
+    });
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* Header helpers                                                      */
+  /* ------------------------------------------------------------------ */
+
+  const startEditingName = () => {
+    if (!board) return;
+    setNameDraft(board.board.name);
+    cancelNameRef.current = false;
+    setEditingName(true);
+  };
+
+  const commitName = async () => {
+    if (!board) return;
+    const trimmed = nameDraft.trim();
+    if (!trimmed || trimmed === board.board.name) {
+      setEditingName(false);
+      return;
+    }
+    setSavingName(true);
+    const previous = qc.getQueryData<BoardDetail>(boardKey);
+    qc.setQueryData<BoardDetail>(boardKey, (current) =>
+      current ? { ...current, board: { ...current.board, name: trimmed } } : current,
+    );
+    try {
+      const updated = await api.renameBoard(board.board.id, trimmed);
+      qc.setQueryData<BoardDetail>(boardKey, (current) =>
+        current ? { ...current, board: updated } : current,
+      );
+      qc.invalidateQueries({ queryKey: ['boards'] });
+      setEditingName(false);
+    } catch (error) {
+      if (previous) qc.setQueryData(boardKey, previous);
+      push('error', errorMessage(error, 'Could not rename the board'));
+    } finally {
+      setSavingName(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await logout();
+    navigate('/login', { replace: true });
+  };
+
+  const handleCreateCard = async (listId: string, title: string) => {
+    try {
+      await createCard.mutateAsync({ listId, title });
+    } catch {
+      // toast handled in the mutation
+    }
+  };
+
+  const handleRenameList = async (listId: string, title: string) => {
+    try {
+      await renameList.mutateAsync({ listId, title });
+    } catch {
+      // toast handled in the mutation
+    }
+  };
+
+  const handleCreateList = async (title: string) => {
+    try {
+      await createList.mutateAsync(title);
+    } catch {
+      // toast handled in the mutation
+    }
+  };
+
+  const memberName = useCallback(
+    (userId: string) => board?.members.find((member) => member.id === userId)?.displayName ?? '',
+    [board],
+  );
+
+  /* ------------------------------------------------------------------ */
+  /* Render                                                              */
+  /* ------------------------------------------------------------------ */
+
+  const overlay = (() => {
+    if (!activeDrag || !board) return null;
+    if (activeDrag.type === 'card') {
+      const card = findCard(board, activeDrag.id);
+      if (!card) return null;
+      return (
+        <div className="w-[17.5rem] rotate-2 rounded-xl border border-indigo-400/40 bg-ink-800 p-3 shadow-2xl shadow-ink-950/80">
+          <p className="break-words text-[13.5px] font-medium text-white">{card.title}</p>
+          {card.description ? (
+            <p className="mt-1.5 line-clamp-2 text-[11.5px] leading-relaxed text-slate-400">
+              {card.description}
+            </p>
+          ) : null}
+        </div>
+      );
+    }
+    const list = board.lists.find((item) => item.id === activeDrag.id);
+    if (!list) return null;
+    return (
+      <div className="w-[19rem] rotate-1 rounded-2xl border border-indigo-400/40 bg-ink-900/95 p-3 shadow-2xl shadow-ink-950/80">
+        <p className="text-[13px] font-semibold text-white">{list.title}</p>
+        <p className="mt-1 text-[11px] text-slate-500">
+          {list.cards.length} card{list.cards.length === 1 ? '' : 's'}
+        </p>
+      </div>
+    );
+  })();
+
+  if (boardQuery.isPending) return <BoardSkeleton />;
+
+  if (boardQuery.isError || !board || !view) {
+    const message =
+      boardQuery.error instanceof ApiError && boardQuery.error.status === 404
+        ? 'This board does not exist, or you are not a member.'
+        : boardQuery.error instanceof ApiError && boardQuery.error.status === 403
+          ? 'You do not have access to this board.'
+          : errorMessage(boardQuery.error, 'Could not load this board.');
+    return (
+      <div className="flex min-h-dvh items-center justify-center p-6">
+        <div className="glass w-full max-w-md p-8 text-center">
+          <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-rose-400/20 bg-rose-400/10">
+            <AlertIcon className="h-6 w-6 text-rose-300" />
+          </span>
+          <h1 className="mt-4 text-lg font-semibold text-white">Board unavailable</h1>
+          <p className="mt-1.5 text-[13px] leading-relaxed text-slate-400">{message}</p>
+          <Link to="/boards" className="btn-primary mt-5">
+            <ChevronLeftIcon className="h-4 w-4" />
+            All boards
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  const cardCount = board.lists.reduce((total, list) => total + list.cards.length, 0);
+
+  return (
+    <div className="flex h-dvh flex-col overflow-hidden">
+      <header className="relative z-30 shrink-0 border-b border-white/[0.06] bg-ink-950/60 backdrop-blur-xl">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5 sm:px-5">
+          <Link to="/boards" className="btn-icon shrink-0" title="All boards" aria-label="All boards">
+            <ChevronLeftIcon className="h-4 w-4" />
+          </Link>
+
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              {editingName ? (
+                <input
+                  autoFocus
+                  value={nameDraft}
+                  onChange={(event) => setNameDraft(event.target.value)}
+                  onBlur={() => {
+                    if (cancelNameRef.current) {
+                      cancelNameRef.current = false;
+                      return;
+                    }
+                    void commitName();
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') event.currentTarget.blur();
+                    if (event.key === 'Escape') {
+                      cancelNameRef.current = true;
+                      setEditingName(false);
+                    }
+                  }}
+                  maxLength={120}
+                  disabled={savingName}
+                  className="field w-full max-w-sm px-2 py-1 text-[15px] font-semibold"
+                  aria-label="Board name"
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={startEditingName}
+                  className="group flex min-w-0 items-center gap-1.5 rounded-lg px-1.5 py-0.5 text-left transition hover:bg-white/[0.04]"
+                  title="Click to rename"
+                >
+                  <span className="truncate text-[15px] font-semibold tracking-tight text-white">
+                    {board.board.name}
+                  </span>
+                  <PencilIcon className="h-3.5 w-3.5 shrink-0 text-slate-600 opacity-0 transition group-hover:opacity-100" />
+                </button>
+              )}
+            </div>
+            <p className="mt-0.5 flex items-center gap-1.5 px-1.5 text-[11px] text-slate-500">
+              <span>
+                {board.lists.length} list{board.lists.length === 1 ? '' : 's'}
+              </span>
+              <span className="text-slate-700">·</span>
+              <span>
+                {cardCount} card{cardCount === 1 ? '' : 's'}
+              </span>
+              <span className="text-slate-700">·</span>
+              <span className="inline-flex items-center gap-1">
+                <CheckIcon className="h-3 w-3 text-emerald-400/70" />
+                Autosaved
+              </span>
+            </p>
+          </div>
+
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <PresenceStack viewers={viewers} />
+            <ConnectionBadge status={status} />
+            <button
+              type="button"
+              onClick={() => setActivityOpen((open) => !open)}
+              className={`btn-icon ${activityOpen ? 'bg-indigo-500/15 text-indigo-200' : ''}`}
+              title="Toggle activity feed"
+              aria-label="Toggle activity feed"
+              aria-pressed={activityOpen}
+            >
+              <ActivityIcon className="h-4 w-4" />
+            </button>
+            <div className="mx-1 hidden h-6 w-px bg-white/[0.08] sm:block" />
+            <div className="hidden items-center gap-2 sm:flex" title={user?.displayName}>
+              <Avatar name={user?.displayName ?? ''} seed={user?.id} size="xs" />
+              <span className="max-w-[8rem] truncate text-[12px] font-medium text-slate-300">
+                {user?.displayName}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              className="btn-icon"
+              title="Log out"
+              aria-label="Log out"
+            >
+              <LogOutIcon className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div className="flex min-h-0 flex-1">
+        <main className="min-w-0 flex-1 overflow-x-auto overflow-y-hidden px-3 py-3 sm:px-5 sm:py-4">
+          <DndContext
+            sensors={sensors}
+            collisionDetection={closestCorners}
+            onDragStart={handleDragStart}
+            onDragOver={handleDragOver}
+            onDragEnd={handleDragEnd}
+            onDragCancel={() => {
+              dragBoardRef.current = null;
+              setDragBoard(null);
+              setActiveDrag(null);
+            }}
+          >
+            <div className="flex h-full items-stretch gap-3 sm:gap-4">
+              <SortableContext
+                items={view.lists.map((list) => `list:${list.id}`)}
+                strategy={horizontalListSortingStrategy}
+              >
+                {view.lists.map((list, index) => (
+                  <Column
+                    key={list.id}
+                    list={list}
+                    index={index}
+                    creatorName={memberName}
+                    onOpenCard={setOpenCardId}
+                    onCreateCard={handleCreateCard}
+                    onRenameList={handleRenameList}
+                    onRequestDeleteList={setListToDelete}
+                  />
+                ))}
+              </SortableContext>
+
+              <AddListTile onAdd={handleCreateList} busy={createList.isPending} />
+            </div>
+
+            <DragOverlay dropAnimation={null}>{overlay}</DragOverlay>
+          </DndContext>
+
+          {board.lists.length === 0 ? (
+            <p className="pointer-events-none -mt-24 text-center text-[12.5px] text-slate-600">
+              Create your first list to start organizing work.
+            </p>
+          ) : null}
+        </main>
+
+        {activityOpen ? (
+          <ActivityFeed boardId={board.board.id} onClose={() => setActivityOpen(false)} />
+        ) : null}
+      </div>
+
+      {openCardId ? (
+        <CardDrawer
+          boardId={board.board.id}
+          cardId={openCardId}
+          onClose={() => setOpenCardId(null)}
+          onDeleted={() => setOpenCardId(null)}
+        />
+      ) : null}
+
+      <ConfirmDialog
+        open={!!listToDelete}
+        title={listToDelete ? `Delete “${listToDelete.title}”?` : 'Delete list?'}
+        description={
+          listToDelete
+            ? `This will remove the list and its ${listToDelete.cards.length} card${
+                listToDelete.cards.length === 1 ? '' : 's'
+              }. This cannot be undone.`
+            : ''
+        }
+        confirmLabel="Delete list"
+        busy={deleteList.isPending}
+        onCancel={() => setListToDelete(null)}
+        onConfirm={() => {
+          if (listToDelete) deleteList.mutate(listToDelete.id);
+        }}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,247 @@
+import { useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useDroppable } from '@dnd-kit/core';
+import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
+import type { BoardList } from '@pulseboard/shared';
+import { CardTile } from './CardTile';
+import { GripIcon, PlusIcon, TrashIcon, XIcon } from './icons';
+
+const ACCENTS = [
+  'from-slate-400 to-slate-500',
+  'from-indigo-400 to-violet-500',
+  'from-cyan-400 to-sky-500',
+  'from-emerald-400 to-teal-500',
+  'from-amber-400 to-orange-500',
+  'from-rose-400 to-pink-500',
+];
+
+interface ColumnProps {
+  list: BoardList;
+  index: number;
+  creatorName: (userId: string) => string;
+  onOpenCard: (cardId: string) => void;
+  onCreateCard: (listId: string, title: string) => Promise<void>;
+  onRenameList: (listId: string, title: string) => Promise<void>;
+  onRequestDeleteList: (list: BoardList) => void;
+}
+
+export function Column({
+  list,
+  index,
+  creatorName,
+  onOpenCard,
+  onCreateCard,
+  onRenameList,
+  onRequestDeleteList,
+}: ColumnProps) {
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    setActivatorNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id: `list:${list.id}`, data: { type: 'list', listId: list.id } });
+
+  const { setNodeRef: setDropRef, isOver } = useDroppable({
+    id: `col:${list.id}`,
+    data: { type: 'column', listId: list.id },
+  });
+
+  const [editing, setEditing] = useState(false);
+  const [titleDraft, setTitleDraft] = useState(list.title);
+  const [renaming, setRenaming] = useState(false);
+
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [creating, setCreating] = useState(false);
+
+  const accent = ACCENTS[index % ACCENTS.length]!;
+
+  const startEditing = () => {
+    setTitleDraft(list.title);
+    setEditing(true);
+  };
+
+  const commitRename = async () => {
+    const next = titleDraft.trim();
+    if (!next || next === list.title) {
+      setEditing(false);
+      return;
+    }
+    setRenaming(true);
+    try {
+      await onRenameList(list.id, next);
+      setEditing(false);
+    } finally {
+      setRenaming(false);
+    }
+  };
+
+  const onTitleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      void commitRename();
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      setEditing(false);
+    }
+  };
+
+  const submitCard = async (event?: FormEvent) => {
+    event?.preventDefault();
+    const title = draft.trim();
+    if (!title || creating) return;
+    setCreating(true);
+    try {
+      await onCreateCard(list.id, title);
+      setDraft('');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  return (
+    <article
+      ref={setNodeRef}
+      style={{ transform: CSS.Translate.toString(transform), transition }}
+      className={`group/col flex h-full w-[19rem] shrink-0 flex-col rounded-2xl border bg-ink-900/55 backdrop-blur-xl transition ${
+        isDragging
+          ? 'border-indigo-400/40 opacity-40'
+          : isOver
+            ? 'border-indigo-400/30 bg-indigo-500/[0.04]'
+            : 'border-white/[0.07]'
+      }`}
+    >
+      <header className="flex items-start justify-between gap-2 px-3 pb-2.5 pt-3">
+        <div className="flex min-w-0 items-start gap-1.5">
+          <button
+            type="button"
+            ref={setActivatorNodeRef}
+            {...attributes}
+            {...listeners}
+            className="btn-icon -ml-1 mt-0.5 h-6 w-6 shrink-0 cursor-grab touch-none active:cursor-grabbing"
+            title="Drag list"
+            aria-label={`Move list ${list.title}`}
+          >
+            <GripIcon className="h-3.5 w-3.5" />
+          </button>
+
+          <div className="min-w-0">
+            {editing ? (
+              <input
+                autoFocus
+                value={titleDraft}
+                onChange={(event) => setTitleDraft(event.target.value)}
+                onKeyDown={onTitleKeyDown}
+                onBlur={() => setEditing(false)}
+                disabled={renaming}
+                maxLength={80}
+                className="w-full rounded-md border border-indigo-400/40 bg-ink-950/80 px-2 py-1 text-sm font-semibold text-white outline-none ring-2 ring-indigo-500/20"
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={startEditing}
+                className="flex items-center gap-2 text-left"
+                title="Click to rename"
+              >
+                <span className={`h-1.5 w-1.5 rounded-full bg-gradient-to-r ${accent}`} />
+                <span className="truncate text-[13px] font-semibold tracking-wide text-slate-100">
+                  {list.title}
+                </span>
+                <span className="rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-slate-400">
+                  {list.cards.length}
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          className="btn-icon -mr-1 h-6 w-6 opacity-0 transition hover:text-rose-300 group-hover/col:opacity-100 focus-visible:opacity-100"
+          title="Delete list"
+          onClick={() => onRequestDeleteList(list)}
+        >
+          <TrashIcon className="h-3.5 w-3.5" />
+        </button>
+      </header>
+
+      <div
+        ref={setDropRef}
+        className="flex min-h-[4.5rem] flex-1 flex-col gap-2 overflow-y-auto px-2.5 pb-2"
+      >
+        <SortableContext items={list.cards.map((card) => card.id)} strategy={verticalListSortingStrategy}>
+          {list.cards.map((card) => (
+            <CardTile
+              key={card.id}
+              card={card}
+              creatorName={creatorName(card.createdBy)}
+              onOpen={onOpenCard}
+            />
+          ))}
+        </SortableContext>
+
+        {list.cards.length === 0 ? (
+          <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-white/10 px-3 py-6 text-center text-[11px] leading-relaxed text-slate-600">
+            Drop a card here, or add one below.
+          </div>
+        ) : null}
+      </div>
+
+      <div className="border-t border-white/[0.06] p-2">
+        {composerOpen ? (
+          <form onSubmit={submitCard} className="space-y-2">
+            <textarea
+              autoFocus
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  setComposerOpen(false);
+                  setDraft('');
+                }
+                if (event.key === 'Enter' && !event.shiftKey) {
+                  event.preventDefault();
+                  void submitCard();
+                }
+              }}
+              rows={2}
+              maxLength={200}
+              placeholder="Card title…"
+              className="field resize-none px-2.5 py-2 text-[13px]"
+            />
+            <div className="flex items-center gap-1.5">
+              <button type="submit" className="btn-primary flex-1 px-3 py-1.5 text-xs" disabled={creating || !draft.trim()}>
+                {creating ? 'Adding…' : 'Add card'}
+              </button>
+              <button
+                type="button"
+                className="btn-icon h-8 w-8"
+                onClick={() => {
+                  setComposerOpen(false);
+                  setDraft('');
+                }}
+                title="Close"
+              >
+                <XIcon className="h-4 w-4" />
+              </button>
+            </div>
+          </form>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setComposerOpen(true)}
+            className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-[12px] font-medium text-slate-400 transition hover:bg-white/5 hover:text-slate-200"
+          >
+            <PlusIcon className="h-3.5 w-3.5" />
+            Add a card
+          </button>
+        )}
+      </div>
+    </article>
+  );
+}
