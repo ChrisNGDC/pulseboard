@@ -100,6 +100,7 @@ export async function getBoard(
   board: { id: string; name: string };
   lists: Array<{ id: string; title: string; rank: string; cards: any[] }>;
   members: Array<{ id: string; displayName: string }>;
+  labels: Array<{ id: string; boardId: string; name: string; color: string }>;
 }> {
   const res = await app.inject({
     method: 'GET',

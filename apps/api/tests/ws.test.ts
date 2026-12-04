@@ -179,4 +179,71 @@ describe('realtime websocket', () => {
     conn.ws.close();
     await once(conn.ws, 'close');
   });
+
+  it('broadcasts label lifecycle and card label updates', async () => {
+    const instance = app!;
+    const alice = await registerUser(instance, 'alice', 'Alice');
+    const board = await createBoard(instance, alice.cookie, 'Labels');
+    const list = await createList(instance, alice.cookie, board.id, 'Todo');
+    const card = await createCard(instance, alice.cookie, list.id, 'Tag me');
+
+    const port = await listenPort(instance);
+    const conn = await openSocket(port, alice.cookie);
+    conn.ws.send(JSON.stringify({ type: 'subscribe', boardId: board.id }));
+    await conn.inbox.next((m) => m.type === 'ready');
+
+    const created = await instance.inject({
+      method: 'POST',
+      url: `/api/boards/${board.id}/labels`,
+      headers: { cookie: alice.cookie },
+      payload: { name: 'Design', color: '#f472b6' },
+    });
+    expect(created.statusCode).toBe(201);
+    const labelId = created.json().label.id as string;
+    const labelEvent = await conn.inbox.next((m) => m.type === 'label.created');
+    if (labelEvent.type === 'label.created') {
+      expect(labelEvent.label.id).toBe(labelId);
+      expect(labelEvent.actor.displayName).toBe('Alice');
+    }
+
+    const tagged = await instance.inject({
+      method: 'PUT',
+      url: `/api/cards/${card.id}/labels`,
+      headers: { cookie: alice.cookie },
+      payload: { labelIds: [labelId] },
+    });
+    expect(tagged.statusCode).toBe(200);
+    const taggedEvent = await conn.inbox.next(
+      (m) => m.type === 'card.updated' && m.card.id === card.id,
+    );
+    if (taggedEvent.type === 'card.updated') {
+      expect(taggedEvent.card.labels.map((label) => label.id)).toEqual([labelId]);
+    }
+
+    const renamed = await instance.inject({
+      method: 'PATCH',
+      url: `/api/labels/${labelId}`,
+      headers: { cookie: alice.cookie },
+      payload: { name: 'Product', color: '#34d399' },
+    });
+    expect(renamed.statusCode).toBe(200);
+    const renamedEvent = await conn.inbox.next((m) => m.type === 'label.updated');
+    if (renamedEvent.type === 'label.updated') {
+      expect(renamedEvent.label.name).toBe('Product');
+    }
+
+    const removed = await instance.inject({
+      method: 'DELETE',
+      url: `/api/labels/${labelId}`,
+      headers: { cookie: alice.cookie },
+    });
+    expect(removed.statusCode).toBe(200);
+    const removedEvent = await conn.inbox.next((m) => m.type === 'label.deleted');
+    if (removedEvent.type === 'label.deleted') {
+      expect(removedEvent.labelId).toBe(labelId);
+    }
+
+    conn.ws.close();
+    await once(conn.ws, 'close');
+  });
 });

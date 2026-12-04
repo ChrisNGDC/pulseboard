@@ -4,15 +4,22 @@ import type {
   BoardDetail,
   Card,
   CardDetail,
+  CardFilterQuery,
   Comment,
   CreateCardInput,
+  CreateChecklistItemInput,
   CreateCommentInput,
+  CreateLabelInput,
   CreateListInput,
+  Label,
   LoginInput,
   MoveCardInput,
+  MoveChecklistItemInput,
   MoveListInput,
   RegisterInput,
   UpdateCardInput,
+  UpdateChecklistItemInput,
+  UpdateLabelInput,
   User,
 } from '@pulseboard/shared';
 
@@ -156,4 +163,70 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(input),
     }).then((r) => r.comment),
+
+  createLabel: (boardId: string, input: CreateLabelInput) =>
+    request<{ label: Label }>(`/api/boards/${boardId}/labels`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }).then((r) => r.label),
+
+  updateLabel: (labelId: string, input: UpdateLabelInput) =>
+    request<{ label: Label }>(`/api/labels/${labelId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    }).then((r) => r.label),
+
+  deleteLabel: (labelId: string) =>
+    request<{ ok: true }>(`/api/labels/${labelId}`, { method: 'DELETE' }),
+
+  assignCard: (cardId: string, userId: string) =>
+    request<{ card: Card }>(`/api/cards/${cardId}/assignees`, {
+      method: 'POST',
+      body: JSON.stringify({ userId }),
+    }).then((r) => r.card),
+
+  unassignCard: (cardId: string, userId: string) =>
+    request<{ card: Card }>(`/api/cards/${cardId}/assignees/${userId}`, {
+      method: 'DELETE',
+    }).then((r) => r.card),
+
+  setCardLabels: (cardId: string, labelIds: string[]) =>
+    request<{ card: Card }>(`/api/cards/${cardId}/labels`, {
+      method: 'PUT',
+      body: JSON.stringify({ labelIds }),
+    }).then((r) => r.card),
+
+  addChecklistItem: (cardId: string, input: CreateChecklistItemInput) =>
+    request<{ card: Card }>(`/api/cards/${cardId}/checklist`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }).then((r) => r.card),
+
+  updateChecklistItem: (cardId: string, itemId: string, input: UpdateChecklistItemInput) =>
+    request<{ card: Card }>(`/api/cards/${cardId}/checklist/${itemId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    }).then((r) => r.card),
+
+  deleteChecklistItem: (cardId: string, itemId: string) =>
+    request<{ card: Card }>(`/api/cards/${cardId}/checklist/${itemId}`, {
+      method: 'DELETE',
+    }).then((r) => r.card),
+
+  moveChecklistItem: (cardId: string, itemId: string, input: MoveChecklistItemInput) =>
+    request<{ card: Card }>(`/api/cards/${cardId}/checklist/${itemId}/move`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }).then((r) => r.card),
+
+  filterCards: (boardId: string, filter: CardFilterQuery) => {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(filter)) {
+      if (value !== undefined && value !== null && value !== '') params.set(key, String(value));
+    }
+    const suffix = params.toString();
+    return request<{ cardIds: string[]; total: number; today: string }>(
+      `/api/boards/${boardId}/cards${suffix ? `?${suffix}` : ''}`,
+    );
+  },
 };

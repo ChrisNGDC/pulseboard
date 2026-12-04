@@ -14,6 +14,7 @@ import {
 import { cards, comments, lists } from '../db/schema';
 import { logAndBroadcast } from '../lib/activity';
 import { getCardComments, requireBoardMembership } from '../lib/boards';
+import { loadSerializedCard, type CardRow } from '../lib/cards';
 import { badRequest, conflict, notFound } from '../lib/errors';
 import { authenticate } from '../lib/guard';
 import { rankBetweenOrBadRequest, rankForAppend } from '../lib/rank';
@@ -26,11 +27,11 @@ function findList(app: FastifyInstance, listId: string): KanbanList | undefined 
   return app.db.select().from(lists).where(eq(lists.id, listId)).get();
 }
 
-function findCard(app: FastifyInstance, cardId: string): Card | undefined {
+function findCard(app: FastifyInstance, cardId: string): CardRow | undefined {
   return app.db.select().from(cards).where(eq(cards.id, cardId)).get();
 }
 
-function loadCard(app: FastifyInstance, cardId: string): Card {
+function loadCard(app: FastifyInstance, cardId: string): CardRow {
   const card = findCard(app, cardId);
   if (!card) throw notFound('Card not found');
   return card;
@@ -60,12 +61,14 @@ export function cardRoutes(app: FastifyInstance): void {
     const input = createCardInputSchema.parse(req.body);
     const now = new Date().toISOString();
 
-    const card: Card = {
+    const row: CardRow = {
       id: randomUUID(),
       boardId: list.boardId,
       listId: list.id,
       title: input.title,
       description: input.description ?? '',
+      color: null,
+      dueDate: null,
       rank: rankForAppend(lastCardRank(app, list.id)),
       version: 1,
       createdAt: now,
@@ -73,7 +76,8 @@ export function cardRoutes(app: FastifyInstance): void {
       createdBy: user.id,
     };
 
-    app.db.insert(cards).values(card).run();
+    app.db.insert(cards).values(row).run();
+    const card = loadSerializedCard(app.db, row);
 
     logAndBroadcast(app, {
       boardId: list.boardId,
@@ -93,78 +97,85 @@ export function cardRoutes(app: FastifyInstance): void {
 
   app.get('/api/cards/:cardId', async (req) => {
     const { cardId } = req.params as { cardId: string };
-    const card = loadCard(app, cardId);
-    requireBoardMembership(app.db, card.boardId, req.user!.id);
+    const row = loadCard(app, cardId);
+    requireBoardMembership(app.db, row.boardId, req.user!.id);
 
-    const list = findList(app, card.listId);
+    const list = findList(app, row.listId);
     if (!list) throw notFound('List not found');
 
+    const card = loadSerializedCard(app.db, row);
     return { card, list, comments: getCardComments(app.db, card.id) };
   });
 
   app.patch('/api/cards/:cardId', async (req) => {
     const user = req.user!;
     const { cardId } = req.params as { cardId: string };
-    const card = loadCard(app, cardId);
-    requireBoardMembership(app.db, card.boardId, user.id);
+    const row = loadCard(app, cardId);
+    requireBoardMembership(app.db, row.boardId, user.id);
 
     const input = updateCardInputSchema.parse(req.body);
-    if (input.baseVersion !== card.version) {
-      throw conflict(card);
+    if (input.baseVersion !== row.version) {
+      throw conflict(loadSerializedCard(app.db, row));
     }
 
     const updated = app.db
       .update(cards)
       .set({
-        title: input.title ?? card.title,
-        description: input.description ?? card.description,
-        version: card.version + 1,
+        title: input.title ?? row.title,
+        description: input.description ?? row.description,
+        color: input.color !== undefined ? input.color : row.color,
+        dueDate: input.dueDate !== undefined ? input.dueDate : row.dueDate,
+        version: row.version + 1,
         updatedAt: new Date().toISOString(),
       })
-      .where(eq(cards.id, card.id))
+      .where(eq(cards.id, row.id))
       .returning()
       .get();
 
     const changed = [
       ...(input.title !== undefined ? ['title'] : []),
       ...(input.description !== undefined ? ['description'] : []),
+      ...(input.color !== undefined ? ['color'] : []),
+      ...(input.dueDate !== undefined ? ['dueDate'] : []),
     ];
 
+    const card = loadSerializedCard(app.db, updated);
+
     logAndBroadcast(app, {
-      boardId: card.boardId,
+      boardId: row.boardId,
       actor: actorOf(user),
       type: 'card.updated',
-      data: { cardId: card.id, title: updated.title, fields: changed },
+      data: { cardId: row.id, title: updated.title, fields: changed },
     });
-    app.hub.broadcast(card.boardId, {
+    app.hub.broadcast(row.boardId, {
       type: 'card.updated',
-      boardId: card.boardId,
-      card: updated,
+      boardId: row.boardId,
+      card,
       actor: actorOf(user),
     });
 
-    return { card: updated };
+    return { card };
   });
 
   app.post('/api/cards/:cardId/move', async (req) => {
     const user = req.user!;
     const { cardId } = req.params as { cardId: string };
-    const card = loadCard(app, cardId);
-    requireBoardMembership(app.db, card.boardId, user.id);
+    const row = loadCard(app, cardId);
+    requireBoardMembership(app.db, row.boardId, user.id);
 
     const input = moveCardInputSchema.parse(req.body);
 
     const targetList = findList(app, input.toListId);
     if (!targetList) throw notFound('Target list not found');
-    if (targetList.boardId !== card.boardId) {
+    if (targetList.boardId !== row.boardId) {
       throw badRequest('Cards cannot move across boards');
     }
 
-    if (input.baseVersion !== card.version) {
-      throw conflict(card);
+    if (input.baseVersion !== row.version) {
+      throw conflict(loadSerializedCard(app.db, row));
     }
 
-    if (input.prevCardId === card.id || input.nextCardId === card.id) {
+    if (input.prevCardId === row.id || input.nextCardId === row.id) {
       throw badRequest('A card cannot be its own neighbour');
     }
 
@@ -178,43 +189,45 @@ export function cardRoutes(app: FastifyInstance): void {
     }
 
     const rank = rankBetweenOrBadRequest(prev?.rank ?? null, next?.rank ?? null);
-    const fromList = findList(app, card.listId);
+    const fromList = findList(app, row.listId);
 
     const updated = app.db
       .update(cards)
       .set({
         listId: targetList.id,
         rank,
-        version: card.version + 1,
+        version: row.version + 1,
         updatedAt: new Date().toISOString(),
       })
-      .where(eq(cards.id, card.id))
+      .where(eq(cards.id, row.id))
       .returning()
       .get();
 
+    const card = loadSerializedCard(app.db, updated);
+
     logAndBroadcast(app, {
-      boardId: card.boardId,
+      boardId: row.boardId,
       actor: actorOf(user),
       type: 'card.moved',
       data: {
-        cardId: card.id,
+        cardId: row.id,
         title: updated.title,
-        fromListId: card.listId,
+        fromListId: row.listId,
         fromListTitle: fromList?.title ?? '',
         toListId: targetList.id,
         toListTitle: targetList.title,
       },
     });
-    app.hub.broadcast(card.boardId, {
+    app.hub.broadcast(row.boardId, {
       type: 'card.moved',
-      boardId: card.boardId,
-      card: updated,
-      fromListId: card.listId,
+      boardId: row.boardId,
+      card,
+      fromListId: row.listId,
       toListId: targetList.id,
       actor: actorOf(user),
     });
 
-    return { card: updated };
+    return { card };
   });
 
   app.delete('/api/cards/:cardId', async (req) => {

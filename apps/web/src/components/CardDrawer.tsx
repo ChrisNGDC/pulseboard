@@ -1,13 +1,33 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { BoardDetail, Card, CardDetail } from '@pulseboard/shared';
+import { PALETTE } from '@pulseboard/shared';
 import { api, ApiError } from '../lib/api';
 import { useToast } from '../context/ToastContext';
-import { appendComment, patchCard, patchCardDetail, removeCard } from '../lib/boardCache';
+import {
+  appendComment,
+  patchCard,
+  patchCardDetail,
+  removeCard,
+  updateCardInBoard,
+} from '../lib/boardCache';
 import { relativeTime, shortDate } from '../lib/format';
 import { Avatar } from './Avatar';
 import { ConfirmDialog } from './Modal';
-import { AlertIcon, ClockIcon, MessageIcon, SendIcon, TrashIcon, XIcon } from './icons';
+import { DueBadge } from './CardMeta';
+import {
+  AlertIcon,
+  CalendarIcon,
+  CheckIcon,
+  ClockIcon,
+  MessageIcon,
+  PaletteIcon,
+  SendIcon,
+  TagIcon,
+  TrashIcon,
+  UsersIcon,
+  XIcon,
+} from './icons';
 
 interface CardDrawerProps {
   boardId: string;
@@ -26,6 +46,13 @@ export function CardDrawer({ boardId, cardId, onClose, onDeleted }: CardDrawerPr
 
   const detailKey = ['card', cardId] as const;
   const boardKey = ['board', boardId] as const;
+
+  const boardQuery = useQuery({
+    queryKey: boardKey,
+    queryFn: () => api.getBoard(boardId),
+    staleTime: 30_000,
+  });
+  const board = boardQuery.data;
 
   const detailQuery = useQuery({
     queryKey: detailKey,
@@ -112,6 +139,102 @@ export function CardDrawer({ boardId, cardId, onClose, onDeleted }: CardDrawerPr
       push('success', 'Card saved');
     },
   });
+
+  const rollback = (context?: { previousDetail?: CardDetail; previousBoard?: BoardDetail }) => {
+    if (context?.previousDetail) qc.setQueryData(detailKey, context.previousDetail);
+    if (context?.previousBoard) qc.setQueryData(boardKey, context.previousBoard);
+  };
+
+  const patchLocally = (updater: (card: Card) => Card) => {
+    const previousDetail = qc.getQueryData<CardDetail>(detailKey);
+    const previousBoard = qc.getQueryData<BoardDetail>(boardKey);
+    if (previousDetail) {
+      qc.setQueryData<CardDetail>(detailKey, {
+        ...previousDetail,
+        card: { ...updater(previousDetail.card), version: previousDetail.card.version + 1 },
+      });
+    }
+    if (previousBoard) {
+      qc.setQueryData<BoardDetail>(boardKey, updateCardInBoard(previousBoard, cardId, updater));
+    }
+    return { previousDetail, previousBoard };
+  };
+
+  const updateMeta = useMutation({
+    mutationFn: (patch: { color?: string | null; dueDate?: string | null }) => {
+      if (!detail) throw new Error('Card is still loading');
+      return api.updateCard(cardId, { ...patch, baseVersion: detail.card.version });
+    },
+    onMutate: async (patch) => {
+      await qc.cancelQueries({ queryKey: detailKey });
+      return patchLocally((card) => ({ ...card, ...patch }));
+    },
+    onError: (error, _patch, context) => {
+      rollback(context);
+      if (error instanceof ApiError && error.status === 409 && isCard(error.payload?.current)) {
+        applyServerCard(error.payload.current);
+        push('info', 'This card changed elsewhere — reloaded the latest version.');
+        return;
+      }
+      push('error', error instanceof Error ? error.message : 'Could not update the card');
+    },
+    onSuccess: (card) => applyServerCard(card),
+  });
+
+  const toggleAssignee = useMutation({
+    mutationFn: (input: { userId: string; assign: boolean }) =>
+      input.assign ? api.assignCard(cardId, input.userId) : api.unassignCard(cardId, input.userId),
+    onMutate: async (input) => {
+      await qc.cancelQueries({ queryKey: detailKey });
+      return patchLocally((card) => {
+        if (input.assign) {
+          if (card.assignees.some((assignee) => assignee.id === input.userId)) return card;
+          const member = board?.members.find((item) => item.id === input.userId);
+          if (!member) return card;
+          return {
+            ...card,
+            assignees: [...card.assignees, { id: member.id, displayName: member.displayName }],
+          };
+        }
+        return {
+          ...card,
+          assignees: card.assignees.filter((assignee) => assignee.id !== input.userId),
+        };
+      });
+    },
+    onError: (error, _input, context) => {
+      rollback(context);
+      push('error', error instanceof Error ? error.message : 'Could not update assignees');
+    },
+    onSuccess: (card) => applyServerCard(card),
+  });
+
+  const setLabels = useMutation({
+    mutationFn: (labelIds: string[]) => api.setCardLabels(cardId, labelIds),
+    onMutate: async (labelIds) => {
+      await qc.cancelQueries({ queryKey: detailKey });
+      return patchLocally((card) => ({
+        ...card,
+        labels: (board?.labels ?? []).filter((label) => labelIds.includes(label.id)),
+      }));
+    },
+    onError: (error, _labelIds, context) => {
+      rollback(context);
+      push('error', error instanceof Error ? error.message : 'Could not update labels');
+    },
+    onSuccess: (card) => applyServerCard(card),
+  });
+
+  const metaBusy = updateMeta.isPending || toggleAssignee.isPending || setLabels.isPending;
+
+  const toggleLabel = (labelId: string) => {
+    if (!detail) return;
+    const current = detail.card.labels.map((label) => label.id);
+    const next = current.includes(labelId)
+      ? current.filter((id) => id !== labelId)
+      : [...current, labelId];
+    setLabels.mutate(next);
+  };
 
   const addComment = useMutation({
     mutationFn: (body: string) => api.createComment(cardId, { body }),
@@ -276,6 +399,161 @@ export function CardDrawer({ boardId, cardId, onClose, onDeleted }: CardDrawerPr
                   </div>
                 </div>
               ) : null}
+
+              <section className="mt-7 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-[12.5px] font-semibold text-slate-200">Details</h3>
+                  {metaBusy ? (
+                    <span className="text-[10.5px] text-slate-500">Syncing…</span>
+                  ) : null}
+                </div>
+
+                <div>
+                  <p className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-slate-500">
+                    <UsersIcon className="h-3.5 w-3.5" />
+                    Assignees
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {(board?.members ?? []).map((member) => {
+                      const selected = detail.card.assignees.some(
+                        (assignee) => assignee.id === member.id,
+                      );
+                      return (
+                        <button
+                          key={member.id}
+                          type="button"
+                          aria-pressed={selected}
+                          disabled={metaBusy}
+                          onClick={() => toggleAssignee.mutate({ userId: member.id, assign: !selected })}
+                          className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11.5px] font-medium transition ${
+                            selected
+                              ? 'border-indigo-400/40 bg-indigo-500/15 text-indigo-100'
+                              : 'border-white/10 bg-white/[0.03] text-slate-400 hover:border-white/20 hover:text-slate-200'
+                          }`}
+                        >
+                          <Avatar name={member.displayName} seed={member.id} size="xs" className="h-5 w-5 text-[8px]" />
+                          {member.displayName}
+                          {selected ? <CheckIcon className="h-3 w-3" /> : null}
+                        </button>
+                      );
+                    })}
+                    {(board?.members ?? []).length === 0 ? (
+                      <p className="text-[11.5px] text-slate-600">No board members to assign.</p>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div>
+                  <p className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-slate-500">
+                    <TagIcon className="h-3.5 w-3.5" />
+                    Labels
+                  </p>
+                  {(board?.labels ?? []).length > 0 ? (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {(board?.labels ?? []).map((label) => {
+                        const selected = detail.card.labels.some((item) => item.id === label.id);
+                        return (
+                          <button
+                            key={label.id}
+                            type="button"
+                            aria-pressed={selected}
+                            disabled={metaBusy}
+                            onClick={() => toggleLabel(label.id)}
+                            className="inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11.5px] font-medium transition"
+                            style={{
+                              backgroundColor: selected ? `${label.color}2b` : 'rgba(255,255,255,0.03)',
+                              borderColor: selected ? `${label.color}80` : 'rgba(255,255,255,0.1)',
+                              color: selected ? label.color : undefined,
+                            }}
+                          >
+                            <span
+                              className="h-2 w-2 rounded-full"
+                              style={{ backgroundColor: label.color }}
+                            />
+                            <span className={selected ? '' : 'text-slate-400'}>{label.name}</span>
+                            {selected ? <CheckIcon className="h-3 w-3" /> : null}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="mt-1.5 text-[11.5px] leading-relaxed text-slate-600">
+                      No labels yet — create them with the tag button in the board header.
+                    </p>
+                  )}
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <p className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-slate-500">
+                      <PaletteIcon className="h-3.5 w-3.5" />
+                      Accent
+                    </p>
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        aria-label="No accent color"
+                        aria-pressed={!detail.card.color}
+                        disabled={metaBusy}
+                        onClick={() => updateMeta.mutate({ color: null })}
+                        className={`flex h-6 w-6 items-center justify-center rounded-full border border-dashed text-slate-500 transition hover:text-slate-200 ${
+                          !detail.card.color ? 'border-slate-300/60 text-slate-200' : 'border-white/20'
+                        }`}
+                      >
+                        <XIcon className="h-3 w-3" />
+                      </button>
+                      {PALETTE.map((color) => (
+                        <button
+                          key={color.id}
+                          type="button"
+                          title={color.name}
+                          aria-label={`Set accent ${color.name}`}
+                          aria-pressed={detail.card.color === color.hex}
+                          disabled={metaBusy}
+                          onClick={() => updateMeta.mutate({ color: color.hex })}
+                          className={`h-6 w-6 rounded-full transition ${
+                            detail.card.color === color.hex
+                              ? 'ring-2 ring-white/80 ring-offset-2 ring-offset-ink-900'
+                              : 'opacity-80 hover:opacity-100'
+                          }`}
+                          style={{ backgroundColor: color.hex }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <p className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-slate-500">
+                      <CalendarIcon className="h-3.5 w-3.5" />
+                      Due date
+                    </p>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <input
+                        type="date"
+                        value={detail.card.dueDate ?? ''}
+                        onChange={(event) =>
+                          updateMeta.mutate({ dueDate: event.target.value || null })
+                        }
+                        disabled={metaBusy}
+                        aria-label="Due date"
+                        className="field w-auto px-2 py-1.5 text-[12px] [color-scheme:dark]"
+                      />
+                      {detail.card.dueDate ? (
+                        <button
+                          type="button"
+                          onClick={() => updateMeta.mutate({ dueDate: null })}
+                          disabled={metaBusy}
+                          className="rounded-md p-1 text-slate-500 transition hover:bg-white/5 hover:text-slate-200"
+                          aria-label="Clear due date"
+                        >
+                          <XIcon className="h-3.5 w-3.5" />
+                        </button>
+                      ) : null}
+                      <DueBadge dueDate={detail.card.dueDate} />
+                    </div>
+                  </div>
+                </div>
+              </section>
 
               <section className="mt-7">
                 <div className="flex items-center gap-2">

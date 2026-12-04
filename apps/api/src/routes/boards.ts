@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { asc, eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import {
+  cardFilterQuerySchema,
   createBoardInputSchema,
+  todayDateString,
   updateBoardInputSchema,
   type Actor,
   type Board,
@@ -11,6 +13,7 @@ import { boardMembers, boards } from '../db/schema';
 import { getActivity, logActivity } from '../lib/activity';
 import { getBoardDetail, requireBoardMembership } from '../lib/boards';
 import { authenticate } from '../lib/guard';
+import { filterCardIds } from '../lib/search';
 
 function actorOf(user: { id: string; displayName: string }): Actor {
   return { id: user.id, displayName: user.displayName };
@@ -70,6 +73,16 @@ export function boardRoutes(app: FastifyInstance): void {
     const { boardId } = req.params as { boardId: string };
     requireBoardMembership(app.db, boardId, req.user!.id);
     return getBoardDetail(app.db, boardId);
+  });
+
+  app.get('/api/boards/:boardId/cards', async (req) => {
+    const { boardId } = req.params as { boardId: string };
+    requireBoardMembership(app.db, boardId, req.user!.id);
+    const query = cardFilterQuerySchema.parse(req.query ?? {});
+    const today = query.today ?? todayDateString();
+
+    const cardIds = filterCardIds(app.db, boardId, { ...query, today });
+    return { cardIds, total: cardIds.length, today };
   });
 
   app.patch('/api/boards/:boardId', async (req) => {

@@ -4,17 +4,34 @@ import { CSS } from '@dnd-kit/utilities';
 import type { Card } from '@pulseboard/shared';
 import { Avatar } from './Avatar';
 import { GripIcon } from './icons';
+import {
+  AssigneeStack,
+  ChecklistProgress,
+  ColorBar,
+  DueBadge,
+  EditingMarker,
+  LabelPill,
+} from './CardMeta';
 
 interface CardTileProps {
   card: Card;
   creatorName: string;
+  editingNames?: string[];
+  dragDisabled?: boolean;
   onOpen: (cardId: string) => void;
 }
 
-export function CardTile({ card, creatorName, onOpen }: CardTileProps) {
+export function CardTile({
+  card,
+  creatorName,
+  editingNames = [],
+  dragDisabled = false,
+  onOpen,
+}: CardTileProps) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: card.id,
     data: { type: 'card', cardId: card.id, listId: card.listId },
+    disabled: dragDisabled,
   });
 
   const downPoint = useRef<{ x: number; y: number } | null>(null);
@@ -30,6 +47,9 @@ export function CardTile({ card, creatorName, onOpen }: CardTileProps) {
     if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 6) return;
     onOpen(card.id);
   };
+
+  const doneCount = card.checklist.filter((item) => item.done).length;
+  const extraLabels = card.labels.length - 3;
 
   return (
     <div
@@ -50,32 +70,56 @@ export function CardTile({ card, creatorName, onOpen }: CardTileProps) {
           onOpen(card.id);
         }
       }}
-      className={`group/card relative cursor-pointer select-none rounded-xl border border-white/[0.07] bg-ink-850/95 p-3 shadow-sm shadow-ink-950/40 outline-none transition hover:border-indigo-400/35 hover:bg-ink-800 focus-visible:ring-2 focus-visible:ring-indigo-500/50 ${
-        isDragging ? 'opacity-30' : ''
-      }`}
+      className={`group/card relative cursor-pointer select-none overflow-hidden rounded-xl border border-white/[0.07] bg-ink-850/95 p-3 shadow-sm shadow-ink-950/40 outline-none transition hover:border-indigo-400/35 hover:bg-ink-800 focus-visible:ring-2 focus-visible:ring-indigo-500/50 ${
+        card.color ? 'pl-4' : ''
+      } ${isDragging ? 'opacity-30' : ''}`}
     >
+      <ColorBar color={card.color} />
+
+      {card.labels.length > 0 || editingNames.length > 0 ? (
+        <div className="mb-1.5 flex flex-wrap items-center gap-1">
+          {card.labels.slice(0, 3).map((label) => (
+            <LabelPill key={label.id} label={label} />
+          ))}
+          {extraLabels > 0 ? (
+            <span className="text-[10px] font-medium text-slate-500">+{extraLabels}</span>
+          ) : null}
+          <span className="ml-auto">
+            <EditingMarker names={editingNames} />
+          </span>
+        </div>
+      ) : null}
+
       <div className="flex items-start justify-between gap-2">
         <p className="text-[13.5px] font-medium leading-snug text-slate-100">{card.title}</p>
-        <GripIcon className="mt-0.5 h-4 w-4 shrink-0 text-slate-600 opacity-0 transition group-hover/card:opacity-100" />
+        {editingNames.length === 0 ? (
+          <GripIcon className="mt-0.5 h-4 w-4 shrink-0 text-slate-600 opacity-0 transition group-hover/card:opacity-100" />
+        ) : null}
       </div>
 
       {card.description ? (
         <p className="mt-1.5 line-clamp-2 text-[12px] leading-relaxed text-slate-400">
-          {card.description}
+          {card.description.replace(/[*_`#>]/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')}
         </p>
       ) : null}
 
-      <div className="mt-3 flex items-center justify-between">
-        <div className="flex items-center gap-1.5">
-          {creatorName ? (
-            <Avatar name={creatorName} size="xs" className="ring-ink-850" />
+      <div className="mt-3 flex items-end justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          {card.assignees.length > 0 ? (
+            <AssigneeStack assignees={card.assignees} />
+          ) : creatorName ? (
+            <span className="flex items-center gap-1.5">
+              <Avatar name={creatorName} size="xs" className="ring-ink-850" />
+              <span className="max-w-[5rem] truncate text-[10px] text-slate-600">
+                {creatorName.split(' ')[0]}
+              </span>
+            </span>
           ) : null}
-          <span className="text-[10px] text-slate-600">
-            {creatorName ? creatorName.split(' ')[0] : ''}
-          </span>
+          <DueBadge dueDate={card.dueDate} />
+          <ChecklistProgress total={card.checklist.length} done={doneCount} />
         </div>
         <span
-          className="rounded-md bg-white/[0.04] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-slate-600"
+          className="shrink-0 rounded-md bg-white/[0.04] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-slate-600"
           title={`Card version ${card.version}`}
         >
           v{card.version}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   DndContext,
   DragOverlay,
@@ -28,6 +28,7 @@ import type {
   MoveCardInput,
   ServerMessage,
 } from '@pulseboard/shared';
+import { todayDateString } from '@pulseboard/shared';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -36,10 +37,12 @@ import {
   findCard,
   moveCardOptimistic,
   removeCard,
+  removeLabel,
   removeList,
   renameListOptimistic,
   reorderListOptimistic,
   upsertCard,
+  upsertLabel,
   upsertList,
 } from '../lib/boardCache';
 import { Avatar, PresenceStack } from '../components/Avatar';
@@ -47,6 +50,8 @@ import { ConnectionBadge } from '../components/ConnectionBadge';
 import { Column } from '../components/Column';
 import { CardDrawer } from '../components/CardDrawer';
 import { ActivityFeed } from '../components/ActivityFeed';
+import { BoardFilters, EMPTY_FILTERS, type BoardFilterState } from '../components/BoardFilters';
+import { LabelSettings } from '../components/LabelSettings';
 import { ConfirmDialog } from '../components/Modal';
 import {
   ActivityIcon,
@@ -56,6 +61,7 @@ import {
   LogOutIcon,
   PencilIcon,
   PlusIcon,
+  TagIcon,
   XIcon,
 } from '../components/icons';
 
@@ -222,6 +228,76 @@ export default function BoardPage() {
   });
   const board = boardQuery.data;
 
+  const [filters, setFilters] = useState<BoardFilterState>(EMPTY_FILTERS);
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [labelsOpen, setLabelsOpen] = useState(false);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedQuery(filters.q), 250);
+    return () => window.clearTimeout(timer);
+  }, [filters.q]);
+
+  useEffect(() => {
+    setFilters(EMPTY_FILTERS);
+    setDebouncedQuery('');
+    setLabelsOpen(false);
+  }, [boardId]);
+
+  const trimmedSearch = debouncedQuery.trim();
+  const filtersActive = Boolean(
+    trimmedSearch || filters.assigneeId || filters.labelId || filters.due || filters.sort === 'due',
+  );
+
+  const filterQuery = useQuery({
+    queryKey: [
+      'board-filter',
+      boardId ?? '',
+      filters.assigneeId,
+      filters.labelId,
+      filters.due,
+      filters.sort,
+      trimmedSearch,
+    ] as const,
+    queryFn: () =>
+      api.filterCards(boardId!, {
+        q: trimmedSearch || undefined,
+        assigneeId: filters.assigneeId || undefined,
+        labelId: filters.labelId || undefined,
+        due: filters.due || undefined,
+        sort: filters.sort,
+        today: todayDateString(),
+      }),
+    enabled: Boolean(boardId) && filtersActive,
+    placeholderData: keepPreviousData,
+  });
+
+  const filteredIds =
+    filtersActive && filterQuery.data ? new Set(filterQuery.data.cardIds) : null;
+  const orderIndex = useMemo(
+    () => new Map((filterQuery.data?.cardIds ?? []).map((id, index) => [id, index] as const)),
+    [filterQuery.data],
+  );
+
+  const displayBoard = useMemo(() => {
+    if (!board) return undefined;
+    if (!filteredIds && !(filtersActive && filters.sort === 'due')) return board;
+    return {
+      ...board,
+      lists: board.lists.map((list) => {
+        let cards = list.cards;
+        if (filteredIds) cards = cards.filter((card) => filteredIds.has(card.id));
+        if (filters.sort === 'due' && filterQuery.data) {
+          cards = [...cards].sort(
+            (a, b) =>
+              (orderIndex.get(a.id) ?? Number.MAX_SAFE_INTEGER) -
+              (orderIndex.get(b.id) ?? Number.MAX_SAFE_INTEGER),
+          );
+        }
+        return cards === list.cards ? list : { ...list, cards };
+      }),
+    };
+  }, [board, filteredIds, filtersActive, filters.sort, filterQuery.data, orderIndex]);
+
   const [openCardId, setOpenCardId] = useState<string | null>(null);
   const openCardRef = useRef<string | null>(null);
   openCardRef.current = openCardId;
@@ -240,7 +316,7 @@ export default function BoardPage() {
   const [savingName, setSavingName] = useState(false);
   const cancelNameRef = useRef(false);
 
-  const view = dragBoard ?? board;
+  const view = dragBoard ?? displayBoard ?? board;
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -386,6 +462,49 @@ export default function BoardPage() {
     },
   });
 
+  const createLabel = useMutation({
+    mutationFn: (input: { name: string; color: string }) => api.createLabel(boardId!, input),
+    onSuccess: (label) => {
+      qc.setQueryData<BoardDetail>(boardKey, (current) =>
+        current ? upsertLabel(current, label) : current,
+      );
+    },
+    onError: (error) => push('error', errorMessage(error, 'Could not create the label')),
+  });
+
+  const updateLabel = useMutation({
+    mutationFn: (input: { labelId: string; name: string; color: string }) =>
+      api.updateLabel(input.labelId, { name: input.name, color: input.color }),
+    onSuccess: (label) => {
+      qc.setQueryData<BoardDetail>(boardKey, (current) =>
+        current ? upsertLabel(current, label) : current,
+      );
+    },
+    onError: (error) => push('error', errorMessage(error, 'Could not update the label')),
+  });
+
+  const deleteLabel = useMutation({
+    mutationFn: (labelId: string) => api.deleteLabel(labelId),
+    onSuccess: (_data, labelId) => {
+      qc.setQueryData<BoardDetail>(boardKey, (current) =>
+        current ? removeLabel(current, labelId) : current,
+      );
+      qc.setQueriesData<CardDetail>({ queryKey: ['card'] }, (current) =>
+        current?.card.labels.some((label) => label.id === labelId)
+          ? {
+              ...current,
+              card: {
+                ...current.card,
+                labels: current.card.labels.filter((label) => label.id !== labelId),
+              },
+            }
+          : current,
+      );
+      setFilters((current) => (current.labelId === labelId ? { ...current, labelId: '' } : current));
+    },
+    onError: (error) => push('error', errorMessage(error, 'Could not delete the label')),
+  });
+
   /* ------------------------------------------------------------------ */
   /* Realtime                                                            */
   /* ------------------------------------------------------------------ */
@@ -404,6 +523,7 @@ export default function BoardPage() {
               ? { ...current, card: message.card }
               : current,
           );
+          qc.invalidateQueries({ queryKey: ['board-filter', boardId ?? ''] });
           break;
         }
         case 'card.deleted': {
@@ -412,6 +532,7 @@ export default function BoardPage() {
           );
           qc.removeQueries({ queryKey: ['card', message.cardId] });
           if (openCardRef.current === message.cardId) setOpenCardId(null);
+          qc.invalidateQueries({ queryKey: ['board-filter', boardId ?? ''] });
           break;
         }
         case 'list.created':
@@ -451,6 +572,46 @@ export default function BoardPage() {
           });
           break;
         }
+        case 'label.created':
+        case 'label.updated': {
+          qc.setQueryData<BoardDetail>(boardKey, (current) =>
+            current ? upsertLabel(current, message.label) : current,
+          );
+          qc.setQueriesData<CardDetail>({ queryKey: ['card'] }, (current) =>
+            current?.card.labels.some((label) => label.id === message.label.id)
+              ? {
+                  ...current,
+                  card: {
+                    ...current.card,
+                    labels: current.card.labels.map((label) =>
+                      label.id === message.label.id ? message.label : label,
+                    ),
+                  },
+                }
+              : current,
+          );
+          break;
+        }
+        case 'label.deleted': {
+          qc.setQueryData<BoardDetail>(boardKey, (current) =>
+            current ? removeLabel(current, message.labelId) : current,
+          );
+          qc.setQueriesData<CardDetail>({ queryKey: ['card'] }, (current) =>
+            current?.card.labels.some((label) => label.id === message.labelId)
+              ? {
+                  ...current,
+                  card: {
+                    ...current.card,
+                    labels: current.card.labels.filter((label) => label.id !== message.labelId),
+                  },
+                }
+              : current,
+          );
+          setFilters((current) =>
+            current.labelId === message.labelId ? { ...current, labelId: '' } : current,
+          );
+          break;
+        }
         case 'board.deleted': {
           qc.removeQueries({ queryKey: boardKey });
           qc.invalidateQueries({ queryKey: ['boards'] });
@@ -471,7 +632,7 @@ export default function BoardPage() {
           break;
       }
     },
-    [qc, boardKey, activityKey, navigate, push],
+    [qc, boardKey, activityKey, boardId, navigate, push],
   );
 
   const handleReconnect = useCallback(() => {
@@ -484,6 +645,15 @@ export default function BoardPage() {
     onReconnect: handleReconnect,
   });
 
+  const editingByCard = useMemo(() => {
+    const map: Record<string, string[]> = {};
+    for (const viewer of viewers) {
+      if (!viewer.editingCardId) continue;
+      (map[viewer.editingCardId] ??= []).push(viewer.displayName);
+    }
+    return map;
+  }, [viewers]);
+
   /* ------------------------------------------------------------------ */
   /* Drag and drop                                                       */
   /* ------------------------------------------------------------------ */
@@ -492,8 +662,9 @@ export default function BoardPage() {
     if (!board) return;
     const data = event.active.data.current as { type?: string } | undefined;
     const id = String(event.active.id);
-    dragBoardRef.current = board;
-    setDragBoard(board);
+    const baseline = displayBoard ?? board;
+    dragBoardRef.current = baseline;
+    setDragBoard(baseline);
     setActiveDrag({ type: data?.type === 'list' ? 'list' : 'card', id });
   };
 
@@ -671,6 +842,30 @@ export default function BoardPage() {
     }
   };
 
+  const handleCreateLabel = async (name: string, color: string) => {
+    try {
+      await createLabel.mutateAsync({ name, color });
+    } catch {
+      // toast handled in the mutation
+    }
+  };
+
+  const handleUpdateLabel = async (labelId: string, name: string, color: string) => {
+    try {
+      await updateLabel.mutateAsync({ labelId, name, color });
+    } catch {
+      // toast handled in the mutation
+    }
+  };
+
+  const handleDeleteLabel = async (labelId: string) => {
+    try {
+      await deleteLabel.mutateAsync(labelId);
+    } catch {
+      // toast handled in the mutation
+    }
+  };
+
   const memberName = useCallback(
     (userId: string) => board?.members.find((member) => member.id === userId)?.displayName ?? '',
     [board],
@@ -805,6 +1000,15 @@ export default function BoardPage() {
             <ConnectionBadge status={status} />
             <button
               type="button"
+              onClick={() => setLabelsOpen(true)}
+              className="btn-icon"
+              title="Board labels"
+              aria-label="Board labels"
+            >
+              <TagIcon className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
               onClick={() => setActivityOpen((open) => !open)}
               className={`btn-icon ${activityOpen ? 'bg-indigo-500/15 text-indigo-200' : ''}`}
               title="Toggle activity feed"
@@ -833,6 +1037,15 @@ export default function BoardPage() {
         </div>
       </header>
 
+      <BoardFilters
+        board={board}
+        filters={filters}
+        onChange={(patch) => setFilters((current) => ({ ...current, ...patch }))}
+        onClear={() => setFilters(EMPTY_FILTERS)}
+        matching={filtersActive ? (filterQuery.data?.total ?? null) : null}
+        pending={filtersActive && filterQuery.isFetching}
+      />
+
       <div className="flex min-h-0 flex-1">
         <main className="min-w-0 flex-1 overflow-x-auto overflow-y-hidden px-3 py-3 sm:px-5 sm:py-4">
           <DndContext
@@ -858,6 +1071,9 @@ export default function BoardPage() {
                     list={list}
                     index={index}
                     creatorName={memberName}
+                    editingByCard={editingByCard}
+                    dragDisabled={filtersActive}
+                    filtered={filtersActive}
                     onOpenCard={setOpenCardId}
                     onCreateCard={handleCreateCard}
                     onRenameList={handleRenameList}
@@ -892,6 +1108,15 @@ export default function BoardPage() {
           onDeleted={() => setOpenCardId(null)}
         />
       ) : null}
+
+      <LabelSettings
+        open={labelsOpen}
+        labels={board.labels}
+        onClose={() => setLabelsOpen(false)}
+        onCreate={handleCreateLabel}
+        onUpdate={handleUpdateLabel}
+        onDelete={handleDeleteLabel}
+      />
 
       <ConfirmDialog
         open={!!listToDelete}

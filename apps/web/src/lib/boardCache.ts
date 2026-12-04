@@ -1,4 +1,4 @@
-import type { BoardDetail, Card, CardDetail, Comment } from '@pulseboard/shared';
+import type { BoardDetail, Card, CardDetail, Comment, Label } from '@pulseboard/shared';
 
 const byRank = (a: { rank: string }, b: { rank: string }): number =>
   a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0;
@@ -39,7 +39,7 @@ export function removeCard(board: BoardDetail, cardId: string): BoardDetail {
 export function patchCard(
   board: BoardDetail,
   cardId: string,
-  patch: Partial<Pick<Card, 'title' | 'description'>>,
+  patch: Partial<Pick<Card, 'title' | 'description' | 'color' | 'dueDate'>>,
 ): BoardDetail {
   return {
     ...board,
@@ -47,6 +47,56 @@ export function patchCard(
       ...list,
       cards: list.cards.map((card) =>
         card.id === cardId ? { ...card, ...patch, version: card.version + 1 } : card,
+      ),
+    })),
+  };
+}
+
+/** Apply a local mutation to a single card, bumping its optimistic version. */
+export function updateCardInBoard(
+  board: BoardDetail,
+  cardId: string,
+  updater: (card: Card) => Card,
+): BoardDetail {
+  return {
+    ...board,
+    lists: board.lists.map((list) => ({
+      ...list,
+      cards: list.cards.map((card) =>
+        card.id === cardId ? { ...updater(card), version: card.version + 1 } : card,
+      ),
+    })),
+  };
+}
+
+export function upsertLabel(board: BoardDetail, label: Label): BoardDetail {
+  const exists = board.labels.some((item) => item.id === label.id);
+  return {
+    ...board,
+    labels: exists
+      ? board.labels.map((item) => (item.id === label.id ? label : item))
+      : [...board.labels, label],
+    lists: board.lists.map((list) => ({
+      ...list,
+      cards: list.cards.map((card) =>
+        exists && card.labels.some((item) => item.id === label.id)
+          ? { ...card, labels: card.labels.map((item) => (item.id === label.id ? label : item)) }
+          : card,
+      ),
+    })),
+  };
+}
+
+export function removeLabel(board: BoardDetail, labelId: string): BoardDetail {
+  return {
+    ...board,
+    labels: board.labels.filter((label) => label.id !== labelId),
+    lists: board.lists.map((list) => ({
+      ...list,
+      cards: list.cards.map((card) =>
+        card.labels.some((label) => label.id === labelId)
+          ? { ...card, labels: card.labels.filter((label) => label.id !== labelId) }
+          : card,
       ),
     })),
   };
@@ -139,10 +189,45 @@ export function appendComment(detail: CardDetail, comment: Comment): CardDetail 
 
 export function patchCardDetail(
   detail: CardDetail,
-  patch: Partial<Pick<Card, 'title' | 'description'>>,
+  patch: Partial<Pick<Card, 'title' | 'description' | 'color' | 'dueDate'>>,
 ): CardDetail {
   return {
     ...detail,
     card: { ...detail.card, ...patch, version: detail.card.version + 1 },
   };
+}
+
+export function updateChecklistOptimistic(
+  card: Card,
+  itemId: string,
+  patch: Partial<Pick<Card['checklist'][number], 'title' | 'done'>>,
+): Card {
+  return {
+    ...card,
+    checklist: card.checklist.map((item) => (item.id === itemId ? { ...item, ...patch } : item)),
+  };
+}
+
+export function removeChecklistItemOptimistic(card: Card, itemId: string): Card {
+  return { ...card, checklist: card.checklist.filter((item) => item.id !== itemId) };
+}
+
+export function moveChecklistItemOptimistic(
+  card: Card,
+  itemId: string,
+  prevItemId: string | null,
+  nextItemId: string | null,
+): Card {
+  const item = card.checklist.find((entry) => entry.id === itemId);
+  if (!item) return card;
+  const rest = card.checklist.filter((entry) => entry.id !== itemId);
+  let index = rest.length;
+  if (prevItemId) {
+    const i = rest.findIndex((entry) => entry.id === prevItemId);
+    if (i >= 0) index = i + 1;
+  } else if (nextItemId) {
+    const i = rest.findIndex((entry) => entry.id === nextItemId);
+    if (i >= 0) index = i;
+  }
+  return { ...card, checklist: [...rest.slice(0, index), item, ...rest.slice(index)] };
 }

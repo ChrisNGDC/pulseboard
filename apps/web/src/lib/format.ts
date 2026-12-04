@@ -20,6 +20,18 @@ export function shortDate(iso: string): string {
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
+/** Human label for a date-only due date ("Today", "Tomorrow", "Mar 4"). */
+export function dueDateLabel(dueDate: string, days: number | null): string {
+  if (days === null) return dueDate;
+  if (days === 0) return 'Today';
+  if (days === 1) return 'Tomorrow';
+  if (days === -1) return 'Yesterday';
+  if (days < -1) return `${Math.abs(days)}d overdue`;
+  if (days <= 7) return `In ${days}d`;
+  const date = new Date(`${dueDate}T00:00:00`);
+  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
 export function initials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return '?';

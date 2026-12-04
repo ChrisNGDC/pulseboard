@@ -42,7 +42,13 @@ export function realtimeRoutes(app: FastifyInstance): void {
         return;
       }
 
-      const message = parsed as { type: unknown; boardId?: unknown };
+      const message = parsed as {
+        type: unknown;
+        boardId?: unknown;
+        cardId?: unknown;
+        x?: unknown;
+        y?: unknown;
+      };
 
       if (message.type === 'ping') {
         send({ type: 'pong' });
@@ -51,6 +57,43 @@ export function realtimeRoutes(app: FastifyInstance): void {
 
       if (message.type === 'unsubscribe') {
         app.hub.disconnect(socket);
+        return;
+      }
+
+      if (message.type === 'presence.editing') {
+        if (typeof message.boardId !== 'string' || !message.boardId) {
+          send({ type: 'error', message: 'boardId is required', code: 'bad_message' });
+          return;
+        }
+        const cardId = message.cardId;
+        if (cardId !== null && (typeof cardId !== 'string' || cardId.length > 100)) {
+          send({ type: 'error', message: 'Invalid cardId', code: 'bad_message' });
+          return;
+        }
+        app.hub.setEditing(socket, message.boardId, cardId as string | null);
+        return;
+      }
+
+      if (message.type === 'presence.cursor') {
+        if (typeof message.boardId !== 'string' || !message.boardId) {
+          send({ type: 'error', message: 'boardId is required', code: 'bad_message' });
+          return;
+        }
+        const { x, y } = message;
+        if (
+          typeof x !== 'number' ||
+          typeof y !== 'number' ||
+          !Number.isFinite(x) ||
+          !Number.isFinite(y) ||
+          x < 0 ||
+          x > 1 ||
+          y < 0 ||
+          y > 1
+        ) {
+          send({ type: 'error', message: 'Invalid cursor position', code: 'bad_message' });
+          return;
+        }
+        app.hub.setCursor(socket, message.boardId, x, y);
         return;
       }
 

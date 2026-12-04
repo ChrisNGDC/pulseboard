@@ -34,6 +34,30 @@ export interface KanbanList {
   updatedAt: string;
 }
 
+export interface Label {
+  id: string;
+  boardId: string;
+  name: string;
+  /** Hex value from the shared accessible palette. */
+  color: string;
+  createdAt: string;
+}
+
+export interface CardAssignee {
+  id: string;
+  displayName: string;
+}
+
+export interface ChecklistItem {
+  id: string;
+  cardId: string;
+  title: string;
+  done: boolean;
+  rank: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Card {
   id: string;
   boardId: string;
@@ -41,11 +65,18 @@ export interface Card {
   title: string;
   description: string;
   rank: string;
+  /** Optional accent color (hex from the shared palette), null when unset. */
+  color: string | null;
+  /** Optional due date with date-only semantics (YYYY-MM-DD), null when unset. */
+  dueDate: string | null;
   /** Monotonically increasing server-side version for optimistic concurrency. */
   version: number;
   createdAt: string;
   updatedAt: string;
   createdBy: string;
+  assignees: CardAssignee[];
+  labels: Label[];
+  checklist: ChecklistItem[];
 }
 
 export interface BoardList extends KanbanList {
@@ -56,6 +87,7 @@ export interface BoardDetail {
   board: Board;
   lists: BoardList[];
   members: BoardMember[];
+  labels: Label[];
 }
 
 export interface Comment {
@@ -101,6 +133,8 @@ export interface ActivityEvent {
 export interface Viewer {
   userId: string;
   displayName: string;
+  /** Card the viewer currently has open in the drawer (presence, Phase 2). */
+  editingCardId?: string | null;
 }
 
 export interface Actor {
@@ -109,10 +143,346 @@ export interface Actor {
 }
 
 /* ------------------------------------------------------------------ *
+ * Palette — fixed, accessible colors shared by labels and card accents
+ * ------------------------------------------------------------------ */
+
+export interface PaletteColor {
+  /** Stable identifier stored only in the UI (not persisted). */
+  id: string;
+  name: string;
+  hex: string;
+}
+
+export const PALETTE: readonly PaletteColor[] = [
+  { id: 'rose', name: 'Rose', hex: '#fb7185' },
+  { id: 'orange', name: 'Orange', hex: '#fb923c' },
+  { id: 'amber', name: 'Amber', hex: '#fbbf24' },
+  { id: 'emerald', name: 'Emerald', hex: '#34d399' },
+  { id: 'cyan', name: 'Cyan', hex: '#22d3ee' },
+  { id: 'sky', name: 'Sky', hex: '#60a5fa' },
+  { id: 'indigo', name: 'Indigo', hex: '#818cf8' },
+  { id: 'pink', name: 'Pink', hex: '#f472b6' },
+] as const;
+
+export const PALETTE_HEXES: readonly string[] = PALETTE.map((color) => color.hex);
+
+export function isPaletteHex(value: string): boolean {
+  return PALETTE_HEXES.includes(value);
+}
+
+/* ------------------------------------------------------------------ *
+ * Due dates — date-only semantics, no timezone maths
+ * ------------------------------------------------------------------ */
+
+export type DueStatus = 'none' | 'overdue' | 'today' | 'soon' | 'later';
+
+const DAY_MS = 86_400_000;
+
+/** Parse a `YYYY-MM-DD` string into a UTC midnight timestamp, or null. */
+export function parseDateOnly(value: string): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const [year, month, day] = value.split('-').map(Number) as [number, number, number];
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const ts = Date.UTC(year, month - 1, day);
+  const date = new Date(ts);
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return ts;
+}
+
+export function isValidDateOnly(value: string): boolean {
+  return parseDateOnly(value) !== null;
+}
+
+/** Today's date in the user's local timezone, as `YYYY-MM-DD`. */
+export function todayDateString(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function daysUntil(dueDate: string, today: string): number | null {
+  const due = parseDateOnly(dueDate);
+  const base = parseDateOnly(today);
+  if (due === null || base === null) return null;
+  return Math.round((due - base) / DAY_MS);
+}
+
+export function dueStatus(
+  dueDate: string | null | undefined,
+  today: string,
+  soonDays = 7,
+): DueStatus {
+  if (!dueDate) return 'none';
+  const days = daysUntil(dueDate, today);
+  if (days === null) return 'none';
+  if (days < 0) return 'overdue';
+  if (days === 0) return 'today';
+  if (days <= soonDays) return 'soon';
+  return 'later';
+}
+
+export const dueFilterValues = ['overdue', 'today', 'soon', 'none'] as const;
+export type DueFilter = (typeof dueFilterValues)[number];
+
+export function matchesDueFilter(
+  dueDate: string | null,
+  filter: DueFilter | null | undefined,
+  today: string,
+  soonDays = 7,
+): boolean {
+  if (!filter) return true;
+  if (filter === 'none') return !dueDate;
+  const status = dueStatus(dueDate, today, soonDays);
+  return status === filter;
+}
+
+/* ------------------------------------------------------------------ *
+ * Markdown — tiny sanitising parser (no raw HTML, safe links only)
+ * ------------------------------------------------------------------ */
+
+export type MarkdownInline =
+  | { type: 'text'; text: string }
+  | { type: 'strong'; children: MarkdownInline[] }
+  | { type: 'em'; children: MarkdownInline[] }
+  | { type: 'code'; text: string }
+  | { type: 'link'; href: string; children: MarkdownInline[] };
+
+export type MarkdownBlock =
+  | { type: 'paragraph'; children: MarkdownInline[] }
+  | { type: 'heading'; level: 1 | 2 | 3; children: MarkdownInline[] }
+  | { type: 'code'; lang: string | null; text: string }
+  | { type: 'quote'; children: MarkdownInline[] }
+  | { type: 'list'; ordered: boolean; items: MarkdownInline[][] };
+
+/** Only absolute http(s) links are allowed — no javascript:, data:, etc. */
+export function safeLinkHref(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+function mergeTextTokens(tokens: MarkdownInline[]): MarkdownInline[] {
+  const out: MarkdownInline[] = [];
+  for (const token of tokens) {
+    if (token.type === 'text' && token.text === '') continue;
+    const previous = out[out.length - 1];
+    if (token.type === 'text' && previous?.type === 'text') {
+      out[out.length - 1] = { type: 'text', text: previous.text + token.text };
+    } else {
+      out.push(token);
+    }
+  }
+  return out;
+}
+
+export function parseMarkdownInline(text: string): MarkdownInline[] {
+  const tokens: MarkdownInline[] = [];
+  let buffer = '';
+  let i = 0;
+
+  const flush = () => {
+    if (buffer) {
+      tokens.push({ type: 'text', text: buffer });
+      buffer = '';
+    }
+  };
+
+  while (i < text.length) {
+    const rest = text.slice(i);
+
+    const code = /^`([^`\n]+)`/.exec(rest);
+    if (code) {
+      flush();
+      tokens.push({ type: 'code', text: code[1]! });
+      i += code[0].length;
+      continue;
+    }
+
+    const link = /^\[([^\]\n]+)\]\(([^)\s]+)\)/.exec(rest);
+    if (link) {
+      flush();
+      const href = safeLinkHref(link[2]!);
+      if (href) {
+        tokens.push({ type: 'link', href, children: parseMarkdownInline(link[1]!) });
+      } else {
+        buffer += link[0];
+      }
+      i += link[0].length;
+      continue;
+    }
+
+    const strong = /^(\*\*|__)(?=\S)([\s\S]*?\S)\1/.exec(rest);
+    if (strong) {
+      flush();
+      tokens.push({ type: 'strong', children: parseMarkdownInline(strong[2]!) });
+      i += strong[0].length;
+      continue;
+    }
+
+    const em = /^(\*|_)(?=\S)([^*_\n]*?\S)\1/.exec(rest);
+    if (em) {
+      flush();
+      tokens.push({ type: 'em', children: parseMarkdownInline(em[2]!) });
+      i += em[0].length;
+      continue;
+    }
+
+    buffer += text[i];
+    i += 1;
+  }
+
+  flush();
+  return mergeTextTokens(tokens);
+}
+
+const FENCE = /^```(\S*)\s*$/;
+const HEADING = /^(#{1,3})\s+(.*)$/;
+const UL_ITEM = /^[-*+]\s+(.*)$/;
+const OL_ITEM = /^\d+[.)]\s+(.*)$/;
+const QUOTE = /^>\s?(.*)$/;
+
+export function parseMarkdown(source: string): MarkdownBlock[] {
+  const lines = source.replace(/\r\n?/g, '\n').split('\n');
+  const blocks: MarkdownBlock[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i]!;
+
+    if (!line.trim()) {
+      i += 1;
+      continue;
+    }
+
+    const fence = FENCE.exec(line);
+    if (fence) {
+      const body: string[] = [];
+      i += 1;
+      while (i < lines.length && !/^```\s*$/.test(lines[i]!)) {
+        body.push(lines[i]!);
+        i += 1;
+      }
+      if (i < lines.length) i += 1;
+      blocks.push({ type: 'code', lang: fence[1] || null, text: body.join('\n') });
+      continue;
+    }
+
+    const heading = HEADING.exec(line);
+    if (heading) {
+      blocks.push({
+        type: 'heading',
+        level: heading[1]!.length as 1 | 2 | 3,
+        children: parseMarkdownInline(heading[2]!),
+      });
+      i += 1;
+      continue;
+    }
+
+    if (QUOTE.test(line)) {
+      const body: string[] = [];
+      while (i < lines.length) {
+        const match = QUOTE.exec(lines[i]!);
+        if (!match) break;
+        body.push(match[1]!);
+        i += 1;
+      }
+      blocks.push({ type: 'quote', children: parseMarkdownInline(body.join(' ')) });
+      continue;
+    }
+
+    if (UL_ITEM.test(line) || OL_ITEM.test(line)) {
+      const ordered = OL_ITEM.test(line);
+      const items: MarkdownInline[][] = [];
+      while (i < lines.length) {
+        const match = ordered ? OL_ITEM.exec(lines[i]!) : UL_ITEM.exec(lines[i]!);
+        if (!match) break;
+        items.push(parseMarkdownInline(match[1]!));
+        i += 1;
+      }
+      blocks.push({ type: 'list', ordered, items });
+      continue;
+    }
+
+    const paragraph: string[] = [];
+    while (i < lines.length) {
+      const current = lines[i]!;
+      if (
+        !current.trim() ||
+        FENCE.test(current) ||
+        HEADING.test(current) ||
+        QUOTE.test(current) ||
+        UL_ITEM.test(current) ||
+        OL_ITEM.test(current)
+      ) {
+        break;
+      }
+      paragraph.push(current.trim());
+      i += 1;
+    }
+    blocks.push({ type: 'paragraph', children: parseMarkdownInline(paragraph.join(' ')) });
+  }
+
+  return blocks;
+}
+
+export function markdownToPlainText(source: string): string {
+  const inlineText = (tokens: MarkdownInline[]): string =>
+    tokens
+      .map((token) => {
+        switch (token.type) {
+          case 'text':
+          case 'code':
+            return token.text;
+          case 'strong':
+          case 'em':
+          case 'link':
+            return inlineText(token.children);
+        }
+      })
+      .join('');
+
+  return parseMarkdown(source)
+    .map((block) => {
+      switch (block.type) {
+        case 'paragraph':
+        case 'heading':
+        case 'quote':
+          return inlineText(block.children);
+        case 'code':
+          return block.text;
+        case 'list':
+          return block.items.map(inlineText).join(' ');
+      }
+    })
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/* ------------------------------------------------------------------ *
  * Validation schemas (used by the API; kept in shared for symmetry)
  * ------------------------------------------------------------------ */
 
 const id = z.string().min(1).max(100);
+
+const paletteColor = z
+  .string()
+  .refine((value) => isPaletteHex(value), 'Pick a color from the palette');
+
+const dateOnly = z.string().refine((value) => isValidDateOnly(value), 'Use a YYYY-MM-DD date');
 
 export const registerInputSchema = z.object({
   username: z
@@ -155,11 +525,64 @@ export const updateCardInputSchema = z
   .object({
     title: z.string().trim().min(1).max(200).optional(),
     description: z.string().max(10_000).optional(),
+    color: paletteColor.nullable().optional(),
+    dueDate: dateOnly.nullable().optional(),
     baseVersion: z.number().int().min(1),
   })
-  .refine((v) => v.title !== undefined || v.description !== undefined, {
-    message: 'Provide a title or description to update',
+  .refine(
+    (v) =>
+      v.title !== undefined ||
+      v.description !== undefined ||
+      v.color !== undefined ||
+      v.dueDate !== undefined,
+    {
+      message: 'Provide at least one field to update',
+    },
+  );
+
+export const createLabelInputSchema = z.object({
+  name: z.string().trim().min(1).max(40),
+  color: paletteColor,
+});
+
+export const updateLabelInputSchema = createLabelInputSchema;
+
+export const assignCardInputSchema = z.object({
+  userId: id,
+});
+
+export const setCardLabelsInputSchema = z.object({
+  labelIds: z.array(id).max(50),
+});
+
+export const createChecklistItemInputSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+});
+
+export const updateChecklistItemInputSchema = z
+  .object({
+    title: z.string().trim().min(1).max(200).optional(),
+    done: z.boolean().optional(),
+  })
+  .refine((v) => v.title !== undefined || v.done !== undefined, {
+    message: 'Provide a title or done flag',
   });
+
+export const moveChecklistItemInputSchema = z.object({
+  prevItemId: id.nullish(),
+  nextItemId: id.nullish(),
+});
+
+export const cardFilterQuerySchema = z.object({
+  q: z.string().trim().max(200).optional(),
+  assigneeId: id.optional(),
+  labelId: id.optional(),
+  due: z.enum(dueFilterValues).optional(),
+  sort: z.enum(['manual', 'due']).optional(),
+  /** The caller's local date, so overdue/today/soon match their calendar. */
+  today: dateOnly.optional(),
+});
+
 
 export const moveCardInputSchema = z.object({
   toListId: id,
@@ -183,15 +606,33 @@ export type CreateCardInput = z.infer<typeof createCardInputSchema>;
 export type UpdateCardInput = z.infer<typeof updateCardInputSchema>;
 export type MoveCardInput = z.infer<typeof moveCardInputSchema>;
 export type CreateCommentInput = z.infer<typeof createCommentInputSchema>;
+export type CreateLabelInput = z.infer<typeof createLabelInputSchema>;
+export type UpdateLabelInput = z.infer<typeof updateLabelInputSchema>;
+export type AssignCardInput = z.infer<typeof assignCardInputSchema>;
+export type SetCardLabelsInput = z.infer<typeof setCardLabelsInputSchema>;
+export type CreateChecklistItemInput = z.infer<typeof createChecklistItemInputSchema>;
+export type UpdateChecklistItemInput = z.infer<typeof updateChecklistItemInputSchema>;
+export type MoveChecklistItemInput = z.infer<typeof moveChecklistItemInputSchema>;
+export type CardFilterQuery = z.infer<typeof cardFilterQuerySchema>;
 
 /* ------------------------------------------------------------------ *
  * Realtime protocol
  * ------------------------------------------------------------------ */
 
+export interface BoardCursor {
+  userId: string;
+  displayName: string;
+  /** Normalised 0..1 coordinates within the board canvas. */
+  x: number;
+  y: number;
+}
+
 export type ClientMessage =
   | { type: 'subscribe'; boardId: string }
   | { type: 'unsubscribe' }
-  | { type: 'ping' };
+  | { type: 'ping' }
+  | { type: 'presence.editing'; boardId: string; cardId: string | null }
+  | { type: 'presence.cursor'; boardId: string; x: number; y: number };
 
 export type ServerMessage =
   | { type: 'ready'; boardId: string; viewers: Viewer[] }
@@ -202,6 +643,7 @@ export type ServerMessage =
       joined?: Viewer;
       left?: Viewer;
     }
+  | { type: 'board.cursors'; boardId: string; cursors: BoardCursor[] }
   | { type: 'board.deleted'; boardId: string }
   | { type: 'card.created'; boardId: string; card: Card; actor: Actor }
   | { type: 'card.updated'; boardId: string; card: Card; actor: Actor }
@@ -225,6 +667,9 @@ export type ServerMessage =
   | { type: 'list.updated'; boardId: string; list: KanbanList; actor: Actor }
   | { type: 'list.deleted'; boardId: string; listId: string; actor: Actor }
   | { type: 'list.moved'; boardId: string; list: KanbanList; actor: Actor }
+  | { type: 'label.created'; boardId: string; label: Label; actor: Actor }
+  | { type: 'label.updated'; boardId: string; label: Label; actor: Actor }
+  | { type: 'label.deleted'; boardId: string; labelId: string; actor: Actor }
   | { type: 'comment.created'; boardId: string; comment: Comment; actor: Actor }
   | { type: 'activity.created'; boardId: string; activity: ActivityEvent }
   | { type: 'pong' }

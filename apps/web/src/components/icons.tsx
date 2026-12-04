@@ -146,3 +146,52 @@ export const WifiOffIcon = (p: IconProps) => (
     <path d="M2 2l20 20M8.5 16.1a5.5 5.5 0 0 1 7 0M5 12.6a10 10 0 0 1 4-2.4M15 10.2a10 10 0 0 1 4 2.4M12 20h.01" />
   </Svg>
 );
+
+export const TagIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M20.6 13.4 12 22l-9-9V3h10l7.6 7.6a2 2 0 0 1 0 2.8Z" />
+    <circle cx="7.5" cy="7.5" r="1.2" fill="currentColor" stroke="none" />
+  </Svg>
+);
+
+export const SearchIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="11" cy="11" r="7" />
+    <path d="m20 20-3.5-3.5" />
+  </Svg>
+);
+
+export const CalendarIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="3" y="5" width="18" height="16" rx="2.5" />
+    <path d="M8 3v4M16 3v4M3 10h18" />
+  </Svg>
+);
+
+export const ListChecksIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="m3.5 6 1.5 1.5L7.5 5M3.5 12l1.5 1.5L7.5 11M3.5 18l1.5 1.5L7.5 17" />
+    <path d="M11 6.5h9M11 12.5h9M11 18.5h9" />
+  </Svg>
+);
+
+export const PaletteIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 3a9 9 0 1 0 0 18h1.5a2.5 2.5 0 0 0 0-5H13a2 2 0 0 1 0-4h4.5A3.5 3.5 0 0 0 21 8.5C21 5 17 3 12 3Z" />
+    <circle cx="7.5" cy="10" r="1.2" fill="currentColor" stroke="none" />
+    <circle cx="10" cy="6.5" r="1.2" fill="currentColor" stroke="none" />
+    <circle cx="15" cy="6.5" r="1.2" fill="currentColor" stroke="none" />
+  </Svg>
+);
+
+export const ArrowUpIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 19V5M6 11l6-6 6 6" />
+  </Svg>
+);
+
+export const ArrowDownIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 5v14M6 13l6 6 6-6" />
+  </Svg>
+);

@@ -19,6 +19,9 @@ interface ColumnProps {
   list: BoardList;
   index: number;
   creatorName: (userId: string) => string;
+  editingByCard?: Record<string, string[]>;
+  dragDisabled?: boolean;
+  filtered?: boolean;
   onOpenCard: (cardId: string) => void;
   onCreateCard: (listId: string, title: string) => Promise<void>;
   onRenameList: (listId: string, title: string) => Promise<void>;
@@ -29,6 +32,9 @@ export function Column({
   list,
   index,
   creatorName,
+  editingByCard = {},
+  dragDisabled = false,
+  filtered = false,
   onOpenCard,
   onCreateCard,
   onRenameList,
@@ -180,6 +186,8 @@ export function Column({
               key={card.id}
               card={card}
               creatorName={creatorName(card.createdBy)}
+              editingNames={editingByCard[card.id]}
+              dragDisabled={dragDisabled}
               onOpen={onOpenCard}
             />
           ))}
@@ -187,7 +195,7 @@ export function Column({
 
         {list.cards.length === 0 ? (
           <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-white/10 px-3 py-6 text-center text-[11px] leading-relaxed text-slate-600">
-            Drop a card here, or add one below.
+            {filtered ? 'No cards in this list match the filters.' : 'Drop a card here, or add one below.'}
           </div>
         ) : null}
       </div>

@@ -9,6 +9,7 @@ import type {
 } from '@pulseboard/shared';
 import type { DB } from '../db/client';
 import { boardMembers, boards, cards, comments, lists, users } from '../db/schema';
+import { getBoardLabels, serializeBoardCards } from './cards';
 import { forbidden, notFound } from './errors';
 
 export function getBoardForUser(db: DB, boardId: string, userId: string): Board | null {
@@ -69,7 +70,7 @@ export function getBoardDetail(db: DB, boardId: string): BoardDetail {
     .all();
 
   const byList = new Map<string, Card[]>();
-  for (const card of cardRows) {
+  for (const card of serializeBoardCards(db, boardId, cardRows)) {
     const arr = byList.get(card.listId) ?? [];
     arr.push(card);
     byList.set(card.listId, arr);
@@ -80,7 +81,7 @@ export function getBoardDetail(db: DB, boardId: string): BoardDetail {
     cards: byList.get(list.id) ?? [],
   }));
 
-  return { board, lists: boardLists, members: memberRows };
+  return { board, lists: boardLists, members: memberRows, labels: getBoardLabels(db, boardId) };
 }
 
 export function getCardComments(db: DB, cardId: string): Comment[] {
