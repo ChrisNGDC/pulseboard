@@ -180,6 +180,86 @@ describe('realtime websocket', () => {
     await once(conn.ws, 'close');
   });
 
+  it('broadcasts editing presence and live cursors, cleaning up on disconnect', async () => {
+    const instance = app!;
+    const alice = await registerUser(instance, 'alice', 'Alice');
+    const bob = await registerUser(instance, 'bob', 'Bob');
+    const board = await createBoard(instance, alice.cookie, 'Presence');
+    instance.db
+      .insert(boardMembers)
+      .values({ boardId: board.id, userId: bob.user.id, addedAt: new Date().toISOString() })
+      .run();
+    const list = await createList(instance, alice.cookie, board.id, 'Todo');
+    const card = await createCard(instance, alice.cookie, list.id, 'Edit me');
+
+    const port = await listenPort(instance);
+    const connA = await openSocket(port, alice.cookie);
+    connA.ws.send(JSON.stringify({ type: 'subscribe', boardId: board.id }));
+    await connA.inbox.next((m) => m.type === 'ready');
+
+    const connB = await openSocket(port, bob.cookie);
+    connB.ws.send(JSON.stringify({ type: 'subscribe', boardId: board.id }));
+    await connB.inbox.next((m) => m.type === 'ready');
+
+    connA.ws.send(
+      JSON.stringify({ type: 'presence.editing', boardId: board.id, cardId: card.id }),
+    );
+    const editing = await connB.inbox.next(
+      (m) =>
+        m.type === 'board.viewers' &&
+        m.viewers.some((v) => v.userId === alice.user.id && v.editingCardId === card.id),
+    );
+    if (editing.type === 'board.viewers') {
+      expect(editing.viewers.find((v) => v.userId === alice.user.id)?.editingCardId).toBe(card.id);
+    }
+
+    connA.ws.send(
+      JSON.stringify({ type: 'presence.cursor', boardId: board.id, x: 0.25, y: 0.75 }),
+    );
+    const cursors = await connB.inbox.next(
+      (m) => m.type === 'board.cursors' && m.cursors.length > 0,
+    );
+    if (cursors.type === 'board.cursors') {
+      expect(cursors.cursors[0]).toMatchObject({
+        userId: alice.user.id,
+        displayName: 'Alice',
+        x: 0.25,
+        y: 0.75,
+      });
+    }
+
+    connA.ws.send(
+      JSON.stringify({ type: 'presence.cursor', boardId: board.id, x: 1.5, y: 0 }),
+    );
+    const invalid = await connA.inbox.next((m) => m.type === 'error');
+    if (invalid.type === 'error') expect(invalid.code).toBe('bad_message');
+
+    connB.ws.send(
+      JSON.stringify({ type: 'presence.editing', boardId: board.id, cardId: card.id }),
+    );
+    await connA.inbox.next(
+      (m) =>
+        m.type === 'board.viewers' &&
+        m.viewers.some((v) => v.userId === bob.user.id && v.editingCardId === card.id),
+    );
+
+    const closed = once(connB.ws, 'close');
+    connB.ws.close();
+    await closed;
+
+    const cleaned = await connA.inbox.next(
+      (m) => m.type === 'board.viewers' && m.viewers.length === 1 && Boolean(m.left),
+    );
+    if (cleaned.type === 'board.viewers') {
+      expect(cleaned.left?.displayName).toBe('Bob');
+      expect(cleaned.viewers.map((v) => v.userId)).toEqual([alice.user.id]);
+      expect(cleaned.viewers[0]?.editingCardId).toBe(card.id);
+    }
+
+    connA.ws.close();
+    await once(connA.ws, 'close');
+  });
+
   it('broadcasts label lifecycle and card label updates', async () => {
     const instance = app!;
     const alice = await registerUser(instance, 'alice', 'Alice');

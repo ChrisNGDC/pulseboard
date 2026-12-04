@@ -195,3 +195,9 @@ export const ArrowDownIcon = (p: IconProps) => (
     <path d="M12 5v14M6 13l6 6 6-6" />
   </Svg>
 );
+
+export const CursorIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 3l7 17 2.4-6.6L20 11 4 3z" />
+  </Svg>
+);

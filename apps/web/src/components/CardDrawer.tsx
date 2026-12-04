@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { BoardDetail, Card, CardDetail } from '@pulseboard/shared';
+import type { BoardDetail, Card, CardDetail, Viewer } from '@pulseboard/shared';
 import { PALETTE } from '@pulseboard/shared';
 import { api, ApiError } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import {
   appendComment,
@@ -37,6 +38,8 @@ import {
 interface CardDrawerProps {
   boardId: string;
   cardId: string;
+  viewers?: Viewer[];
+  onEditingChange?: (cardId: string | null) => void;
   onClose: () => void;
   onDeleted: () => void;
 }
@@ -45,9 +48,17 @@ function isCard(value: unknown): value is Card {
   return typeof value === 'object' && value !== null && 'id' in value && 'version' in value;
 }
 
-export function CardDrawer({ boardId, cardId, onClose, onDeleted }: CardDrawerProps) {
+export function CardDrawer({
+  boardId,
+  cardId,
+  viewers = [],
+  onEditingChange,
+  onClose,
+  onDeleted,
+}: CardDrawerProps) {
   const qc = useQueryClient();
   const { push } = useToast();
+  const { user } = useAuth();
 
   const detailKey = ['card', cardId] as const;
   const boardKey = ['board', boardId] as const;
@@ -91,6 +102,12 @@ export function CardDrawer({ boardId, cardId, onClose, onDeleted }: CardDrawerPr
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
+
+  useEffect(() => {
+    if (!onEditingChange) return;
+    onEditingChange(cardId);
+    return () => onEditingChange(null);
+  }, [cardId, onEditingChange]);
 
   const applyServerCard = (card: Card) => {
     qc.setQueryData<CardDetail>(detailKey, (current) =>
@@ -406,6 +423,9 @@ export function CardDrawer({ boardId, cardId, onClose, onDeleted }: CardDrawerPr
   };
 
   const comments = detail?.comments ?? [];
+  const editors = viewers.filter(
+    (viewer) => viewer.editingCardId === cardId && viewer.userId !== user?.id,
+  );
 
   return (
     <div className="fixed inset-0 z-40">
@@ -473,6 +493,21 @@ export function CardDrawer({ boardId, cardId, onClose, onDeleted }: CardDrawerPr
                 className="w-full rounded-xl border border-transparent bg-transparent px-2 py-1 text-xl font-semibold tracking-tight text-white outline-none transition placeholder:text-slate-600 hover:border-white/[0.06] focus:border-indigo-400/40 focus:bg-ink-950/40"
                 placeholder="Card title"
               />
+
+              {editors.length > 0 ? (
+                <div className="mt-3 flex items-center gap-2 rounded-xl border border-amber-400/20 bg-amber-400/[0.06] px-3 py-2 text-[11.5px] text-amber-200">
+                  <span className="relative flex h-2 w-2 shrink-0">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-300/60" />
+                    <span className="relative inline-flex h-2 w-2 rounded-full bg-amber-300" />
+                  </span>
+                  <span>
+                    <span className="font-semibold">
+                      {editors.map((viewer) => viewer.displayName).join(', ')}
+                    </span>{' '}
+                    {editors.length === 1 ? 'is' : 'are'} editing this card
+                  </span>
+                </div>
+              ) : null}
 
               <div className="mt-4">
                 <div className="flex items-center justify-between gap-2">

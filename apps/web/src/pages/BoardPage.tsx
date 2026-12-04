@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -52,12 +60,14 @@ import { CardDrawer } from '../components/CardDrawer';
 import { ActivityFeed } from '../components/ActivityFeed';
 import { BoardFilters, EMPTY_FILTERS, type BoardFilterState } from '../components/BoardFilters';
 import { LabelSettings } from '../components/LabelSettings';
+import { LiveCursors } from '../components/LiveCursors';
 import { ConfirmDialog } from '../components/Modal';
 import {
   ActivityIcon,
   AlertIcon,
   CheckIcon,
   ChevronLeftIcon,
+  CursorIcon,
   LogOutIcon,
   PencilIcon,
   PlusIcon,
@@ -309,7 +319,10 @@ export default function BoardPage() {
   const [activityOpen, setActivityOpen] = useState(
     () => typeof window === 'undefined' || window.innerWidth >= 1280,
   );
+  const [cursorsOn, setCursorsOn] = useState(false);
   const [listToDelete, setListToDelete] = useState<BoardList | null>(null);
+  const mainRef = useRef<HTMLElement | null>(null);
+  const lastCursorSentRef = useRef(0);
 
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState('');
@@ -640,7 +653,7 @@ export default function BoardPage() {
     qc.invalidateQueries({ queryKey: activityKey });
   }, [qc, boardKey, activityKey]);
 
-  const { status, viewers } = useBoardSocket(boardId, {
+  const { status, viewers, cursors, send } = useBoardSocket(boardId, {
     onMessage: handleServerMessage,
     onReconnect: handleReconnect,
   });
@@ -648,11 +661,31 @@ export default function BoardPage() {
   const editingByCard = useMemo(() => {
     const map: Record<string, string[]> = {};
     for (const viewer of viewers) {
-      if (!viewer.editingCardId) continue;
+      if (!viewer.editingCardId || viewer.userId === user?.id) continue;
       (map[viewer.editingCardId] ??= []).push(viewer.displayName);
     }
     return map;
-  }, [viewers]);
+  }, [viewers, user?.id]);
+
+  const setEditingCard = useCallback(
+    (cardId: string | null) => {
+      if (!boardId) return;
+      send({ type: 'presence.editing', boardId, cardId });
+    },
+    [boardId, send],
+  );
+
+  const handleBoardPointerMove = (event: ReactPointerEvent<HTMLElement>) => {
+    if (!cursorsOn || !boardId || !mainRef.current) return;
+    const now = Date.now();
+    if (now - lastCursorSentRef.current < 80) return;
+    const rect = mainRef.current.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const x = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+    const y = Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height));
+    lastCursorSentRef.current = now;
+    send({ type: 'presence.cursor', boardId, x, y });
+  };
 
   /* ------------------------------------------------------------------ */
   /* Drag and drop                                                       */
@@ -1009,6 +1042,16 @@ export default function BoardPage() {
             </button>
             <button
               type="button"
+              onClick={() => setCursorsOn((on) => !on)}
+              className={`btn-icon ${cursorsOn ? 'bg-indigo-500/15 text-indigo-200' : ''}`}
+              title={cursorsOn ? 'Hide live cursors' : 'Show live cursors'}
+              aria-label={cursorsOn ? 'Hide live cursors' : 'Show live cursors'}
+              aria-pressed={cursorsOn}
+            >
+              <CursorIcon className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
               onClick={() => setActivityOpen((open) => !open)}
               className={`btn-icon ${activityOpen ? 'bg-indigo-500/15 text-indigo-200' : ''}`}
               title="Toggle activity feed"
@@ -1047,7 +1090,14 @@ export default function BoardPage() {
       />
 
       <div className="flex min-h-0 flex-1">
-        <main className="min-w-0 flex-1 overflow-x-auto overflow-y-hidden px-3 py-3 sm:px-5 sm:py-4">
+        <main
+          ref={mainRef}
+          onPointerMove={handleBoardPointerMove}
+          onPointerLeave={() => {
+            lastCursorSentRef.current = 0;
+          }}
+          className="relative min-w-0 flex-1 overflow-x-auto overflow-y-hidden px-3 py-3 sm:px-5 sm:py-4"
+        >
           <DndContext
             sensors={sensors}
             collisionDetection={closestCorners}
@@ -1093,6 +1143,8 @@ export default function BoardPage() {
               Create your first list to start organizing work.
             </p>
           ) : null}
+
+          {cursorsOn ? <LiveCursors cursors={cursors} selfUserId={user?.id} /> : null}
         </main>
 
         {activityOpen ? (
@@ -1104,6 +1156,8 @@ export default function BoardPage() {
         <CardDrawer
           boardId={board.board.id}
           cardId={openCardId}
+          viewers={viewers}
+          onEditingChange={setEditingCard}
           onClose={() => setOpenCardId(null)}
           onDeleted={() => setOpenCardId(null)}
         />

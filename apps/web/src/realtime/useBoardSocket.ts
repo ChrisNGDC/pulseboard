@@ -1,5 +1,5 @@
-import { useRef, useState, useEffect } from 'react';
-import type { ServerMessage, Viewer } from '@pulseboard/shared';
+import { useCallback, useRef, useState, useEffect } from 'react';
+import type { BoardCursor, ClientMessage, ServerMessage, Viewer } from '@pulseboard/shared';
 import type { ConnectionStatus } from '../components/ConnectionBadge';
 
 interface UseBoardSocketOptions {
@@ -7,12 +7,21 @@ interface UseBoardSocketOptions {
   onReconnect?: () => void;
 }
 
+interface BoardSocket {
+  status: ConnectionStatus;
+  viewers: Viewer[];
+  cursors: BoardCursor[];
+  send: (message: ClientMessage) => void;
+}
+
 export function useBoardSocket(
   boardId: string | undefined,
   { onMessage, onReconnect }: UseBoardSocketOptions,
-): { status: ConnectionStatus; viewers: Viewer[] } {
+): BoardSocket {
   const [status, setStatus] = useState<ConnectionStatus>('connecting');
   const [viewers, setViewers] = useState<Viewer[]>([]);
+  const [cursors, setCursors] = useState<BoardCursor[]>([]);
+  const socketRef = useRef<WebSocket | null>(null);
 
   const onMessageRef = useRef(onMessage);
   const onReconnectRef = useRef(onReconnect);
@@ -43,6 +52,7 @@ export function useBoardSocket(
       const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
       const ws = new WebSocket(`${protocol}://${window.location.host}/ws`);
       socket = ws;
+      socketRef.current = ws;
 
       ws.onopen = () => {
         if (disposed) return;
@@ -70,6 +80,9 @@ export function useBoardSocket(
         if (message.type === 'ready' || message.type === 'board.viewers') {
           setViewers(message.viewers);
         }
+        if (message.type === 'board.cursors') {
+          setCursors(message.cursors);
+        }
         onMessageRef.current(message);
       };
 
@@ -79,8 +92,10 @@ export function useBoardSocket(
           window.clearInterval(heartbeat);
           heartbeat = undefined;
         }
+        if (socketRef.current === ws) socketRef.current = null;
         setStatus('closed');
         setViewers([]);
+        setCursors([]);
 
         const delay = Math.min(8_000, 500 * 2 ** attempts) + Math.random() * 400;
         attempts += 1;
@@ -97,9 +112,17 @@ export function useBoardSocket(
     return () => {
       disposed = true;
       clearTimers();
+      socketRef.current = null;
       socket?.close();
     };
   }, [boardId]);
 
-  return { status, viewers };
+  const send = useCallback((message: ClientMessage) => {
+    const socket = socketRef.current;
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify(message));
+    }
+  }, []);
+
+  return { status, viewers, cursors, send };
 }
