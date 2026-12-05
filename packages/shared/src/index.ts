@@ -4,25 +4,153 @@ import { z } from 'zod';
  * Entities
  * ------------------------------------------------------------------ */
 
+export type GlobalRole = 'admin' | 'user';
+
 export interface User {
   id: string;
   username: string;
   displayName: string;
+  email: string | null;
+  role: GlobalRole;
+  isActive: boolean;
+  mustChangePassword: boolean;
+  avatarColor: string | null;
+  lastSeenAt: string | null;
   createdAt: string;
 }
+
+export type WorkspaceRole = 'owner' | 'admin' | 'editor' | 'commenter' | 'viewer';
+export const WORKSPACE_ROLES = [
+  'owner',
+  'admin',
+  'editor',
+  'commenter',
+  'viewer',
+] as const satisfies readonly WorkspaceRole[];
+
+export interface Workspace {
+  id: string;
+  name: string;
+  icon: string | null;
+  color: string;
+  ownerId: string;
+  description: string;
+  isPersonal: boolean;
+  archivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  /** Caller's role in this workspace (set on list/detail responses). */
+  role?: WorkspaceRole;
+  boardCount?: number;
+  memberCount?: number;
+}
+
+export interface WorkspaceSummary {
+  id: string;
+  name: string;
+  icon: string | null;
+  color: string;
+}
+
+export interface WorkspaceMember {
+  userId: string;
+  username: string;
+  displayName: string;
+  email: string | null;
+  role: WorkspaceRole;
+  avatarColor: string | null;
+  isActive: boolean;
+  joinedAt: string;
+}
+
+export type BoardVisibility = 'workspace' | 'private';
 
 export interface Board {
   id: string;
   name: string;
   ownerId: string;
+  workspaceId: string;
+  visibility: BoardVisibility;
+  /** Fractional rank used for ordering boards inside a workspace. */
+  rank: string;
+  archivedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Enriched on board lists. */
+  workspace?: WorkspaceSummary;
+  favorite?: boolean;
+  role?: WorkspaceRole | null;
+  canManage?: boolean;
+  scope?: 'own' | 'shared';
 }
 
 export interface BoardMember {
   id: string;
   username: string;
   displayName: string;
+  /** Workspace role when the member belongs to the workspace. */
+  role?: WorkspaceRole | null;
+  avatarColor?: string | null;
+}
+
+/** Result row for the signed-in user's cross-board search. */
+export interface GlobalSearchResult {
+  card: Card;
+  boardId: string;
+  boardName: string;
+  workspaceId: string;
+  workspaceName: string;
+  listTitle: string;
+}
+
+export interface AuthConfig {
+  signupMode: SignupMode;
+  /** False once the instance is closed to self-service registration. */
+  registrationOpen: boolean;
+  /** True while there are no accounts (the first registration bootstraps an admin). */
+  needsBootstrap: boolean;
+}
+
+export type InviteStatus = 'active' | 'revoked' | 'accepted';
+
+export interface Invite {
+  id: string;
+  workspaceId: string;
+  email: string | null;
+  role: WorkspaceRole;
+  token: string;
+  expiresAt: string;
+  maxUses: number;
+  usedCount: number;
+  status: InviteStatus;
+  createdBy: string;
+  createdAt: string;
+  /** True when the expiry has passed (computed at read time). */
+  expired: boolean;
+  exhausted: boolean;
+  workspace?: WorkspaceSummary;
+}
+
+export interface BoardShare {
+  boardId: string;
+  token: string;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+  active: boolean;
+}
+
+export type SignupMode = 'open' | 'invite_only' | 'closed';
+export const SIGNUP_MODES = ['open', 'invite_only', 'closed'] as const satisfies readonly SignupMode[];
+
+export interface AdminStats {
+  users: number;
+  activeUsers: number;
+  workspaces: number;
+  boards: number;
+  cards: number;
+  databaseBytes: number;
+  uptimeSeconds: number;
 }
 
 export interface KanbanList {
@@ -88,6 +216,13 @@ export interface BoardDetail {
   lists: BoardList[];
   members: BoardMember[];
   labels: Label[];
+  /** Multi-tenant enrichment (set by the board detail route). */
+  workspace?: WorkspaceSummary;
+  role?: WorkspaceRole | null;
+  canEdit?: boolean;
+  canComment?: boolean;
+  canManage?: boolean;
+  favorite?: boolean;
 }
 
 export interface Comment {
@@ -484,6 +619,11 @@ const paletteColor = z
 
 const dateOnly = z.string().refine((value) => isValidDateOnly(value), 'Use a YYYY-MM-DD date');
 
+const email = z.string().trim().toLowerCase().email().max(200);
+const workspaceColor = z
+  .string()
+  .regex(/^#[0-9a-fA-F]{6}$/, 'Use a hex color like #6366f1');
+
 export const registerInputSchema = z.object({
   username: z
     .string()
@@ -492,6 +632,8 @@ export const registerInputSchema = z.object({
     .regex(/^[a-zA-Z0-9_]+$/, 'Use letters, numbers and underscores only'),
   displayName: z.string().trim().min(1).max(60),
   password: z.string().min(8).max(200),
+  email: email.optional(),
+  inviteToken: z.string().min(8).max(200).optional(),
 });
 
 export const loginInputSchema = z.object({
@@ -499,11 +641,105 @@ export const loginInputSchema = z.object({
   password: z.string().min(1).max(200),
 });
 
-export const createBoardInputSchema = z.object({
-  name: z.string().trim().min(1).max(80),
+export const changePasswordInputSchema = z.object({
+  currentPassword: z.string().min(1).max(200),
+  newPassword: z.string().min(8).max(200),
 });
 
-export const updateBoardInputSchema = createBoardInputSchema;
+export const updateProfileInputSchema = z
+  .object({
+    displayName: z.string().trim().min(1).max(60).optional(),
+    email: email.nullable().optional(),
+    avatarColor: paletteColor.nullable().optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, 'Provide at least one field');
+
+export const createWorkspaceInputSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  icon: z.string().trim().max(8).nullable().optional(),
+  color: workspaceColor.optional(),
+  description: z.string().trim().max(500).optional(),
+});
+
+export const updateWorkspaceInputSchema = z
+  .object({
+    name: z.string().trim().min(1).max(80).optional(),
+    icon: z.string().trim().max(8).nullable().optional(),
+    color: workspaceColor.optional(),
+    description: z.string().trim().max(500).optional(),
+    archived: z.boolean().optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, 'Provide at least one field');
+
+export const createBoardInputSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  workspaceId: id.optional(),
+  visibility: z.enum(['workspace', 'private']).optional(),
+});
+
+export const updateBoardInputSchema = z
+  .object({
+    name: z.string().trim().min(1).max(80).optional(),
+    visibility: z.enum(['workspace', 'private']).optional(),
+    archived: z.boolean().optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, 'Provide at least one field');
+
+export const moveBoardInputSchema = z.object({
+  workspaceId: id,
+  prevBoardId: id.nullish(),
+  nextBoardId: id.nullish(),
+});
+
+const memberRoleSchema = z.enum(['admin', 'editor', 'commenter', 'viewer']);
+
+export const inviteInputSchema = z.object({
+  email: email.optional(),
+  role: memberRoleSchema.default('editor'),
+  expiresInDays: z.number().int().min(1).max(30).default(7),
+  maxUses: z.number().int().min(1).max(100).optional(),
+});
+
+export const updateMemberRoleInputSchema = z.object({ role: memberRoleSchema });
+
+export const transferOwnershipInputSchema = z.object({ userId: id });
+
+export const shareBoardInputSchema = z.object({
+  expiresInDays: z.number().int().min(1).max(365).nullable().optional(),
+});
+
+export const adminCreateUserInputSchema = z.object({
+  username: z
+    .string()
+    .min(3)
+    .max(32)
+    .regex(/^[a-zA-Z0-9_]+$/, 'Use letters, numbers and underscores only'),
+  displayName: z.string().trim().min(1).max(60),
+  email: email.optional(),
+  password: z.string().min(8).max(200).optional(),
+});
+
+export const adminUpdateUserInputSchema = z
+  .object({
+    displayName: z.string().trim().min(1).max(60).optional(),
+    email: email.nullable().optional(),
+    isActive: z.boolean().optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, 'Provide at least one field');
+
+export const adminDeleteUserInputSchema = z.object({
+  action: z.enum(['transfer', 'delete']),
+  transferToUserId: id.optional(),
+});
+
+export const adminSettingsInputSchema = z.object({
+  signupMode: z.enum(SIGNUP_MODES),
+});
+
+export const globalSearchQuerySchema = z.object({
+  q: z.string().trim().min(1).max(200),
+  limit: z.coerce.number().int().min(1).max(50).optional(),
+});
 
 export const createListInputSchema = z.object({
   title: z.string().trim().min(1).max(80),
@@ -597,8 +833,21 @@ export const createCommentInputSchema = z.object({
 
 export type RegisterInput = z.infer<typeof registerInputSchema>;
 export type LoginInput = z.infer<typeof loginInputSchema>;
+export type ChangePasswordInput = z.infer<typeof changePasswordInputSchema>;
+export type UpdateProfileInput = z.infer<typeof updateProfileInputSchema>;
+export type CreateWorkspaceInput = z.infer<typeof createWorkspaceInputSchema>;
+export type UpdateWorkspaceInput = z.infer<typeof updateWorkspaceInputSchema>;
 export type CreateBoardInput = z.infer<typeof createBoardInputSchema>;
 export type UpdateBoardInput = z.infer<typeof updateBoardInputSchema>;
+export type MoveBoardInput = z.infer<typeof moveBoardInputSchema>;
+export type InviteInput = z.infer<typeof inviteInputSchema>;
+export type UpdateMemberRoleInput = z.infer<typeof updateMemberRoleInputSchema>;
+export type ShareBoardInput = z.infer<typeof shareBoardInputSchema>;
+export type AdminCreateUserInput = z.infer<typeof adminCreateUserInputSchema>;
+export type AdminUpdateUserInput = z.infer<typeof adminUpdateUserInputSchema>;
+export type AdminDeleteUserInput = z.infer<typeof adminDeleteUserInputSchema>;
+export type AdminSettingsInput = z.infer<typeof adminSettingsInputSchema>;
+export type GlobalSearchQuery = z.infer<typeof globalSearchQuerySchema>;
 export type CreateListInput = z.infer<typeof createListInputSchema>;
 export type UpdateListInput = z.infer<typeof updateListInputSchema>;
 export type MoveListInput = z.infer<typeof moveListInputSchema>;

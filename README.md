@@ -6,9 +6,11 @@ update instantly — no cloud services, no Docker, no API keys.
 
 Phase 1 delivered the fullstack core: Fastify + SQLite API, React + Vite frontend, shared
 zod schemas, WebSocket presence, and versioned cards that reject stale writes. Phase 2
-adds the quality-of-life layer: assignees, labels, card accent colors, due dates,
+added the quality-of-life layer: assignees, labels, card accent colors, due dates,
 checklists, Markdown, ranked search/filters, "is editing" presence, and optional live
-cursors.
+cursors. **Phase 3 makes it multi-tenant**: workspaces with five roles, private boards,
+email and link invites, public read-only board links, favorites, global search, profiles,
+and a global admin dashboard with signup controls and forced password changes.
 
 ---
 
@@ -20,20 +22,49 @@ Requirements: **Node.js ≥ 22.12** and npm. (Built and verified on Node 26.10 /
 cd D:\Qoder\pulseboard
 npm install
 npm run db:migrate     # create apps/api/data/pulseboard.db
-npm run seed           # demo workspace + 2 accounts (re-run safe)
+npm run seed           # demo workspaces + 3 accounts (re-run safe)
 npm run dev            # API on :3001, Vite on :5173
 ```
 
 Open <http://localhost:5173> and sign in with:
 
-| Username | Password      | Display name |
-| -------- | ------------- | ------------ |
-| `ana`    | `password123` | Ana Torres   |
-| `ben`    | `password123` | Ben Okafor   |
+| Username | Password      | Role          | Display name |
+| -------- | ------------- | ------------- | ------------ |
+| `admin`  | `password123` | global admin  | Avery Admin  |
+| `ana`    | `password123` | user          | Ana Torres   |
+| `ben`    | `password123` | user          | Ben Okafor   |
+
+`ana` owns the **Acme Product** workspace, `ben` is an editor in it, and the seed
+includes a private board, a pending email invite, a reusable invite link, a public board
+link, and per-user favorites. Sign in as `admin` to see the admin dashboard.
 
 To see realtime collaboration, sign in as `ana` in one browser window and `ben` in
 another (or a private window), open **Pulseboard Demo** in both, and move a card. Header
 avatars show who is viewing, and every mutation appears in the activity feed.
+
+To try the Phase 3 features:
+
+- **Workspaces & roles** — the sidebar lists personal and shared workspaces. Open
+  **Acme Product → Members** to invite by email, copy an invite link, change roles,
+  remove members, transfer ownership or leave. Try the seeded link
+  `/invite/demo-invite-link` (14-day, 10-use editor invite) in a logged-out window.
+- **Private boards** — *Hiring plan (private)* is only visible to Ana (creator) and
+  workspace owners/admins; Ben cannot see it in lists or search even though he edits the
+  team.
+- **Public links** — open a board's share dialog to create or revoke an unlisted
+  read-only URL. The seeded demo board is at `/share/demo-public-link` (no sign-in
+  needed).
+- **Favorites & moving boards** — star a board to pin it; drag a board onto another
+  workspace in the sidebar to move it, or onto another board to reorder.
+- **Global search** — the header search covers every board you can access and deep-links
+  to the matching card. Private, archived and inaccessible boards stay out of results.
+- **Profile & forced password change** — `/profile` edits display name, email and avatar
+  colour, and requires your current password to change it. Admin-created accounts must
+  change their temporary password before the rest of the app unlocks.
+- **Admin dashboard** — `/admin` (global admins only) shows system stats, a searchable
+  user directory, account creation with temp passwords, activation/deactivation, password
+  reset, content transfer/deletion, and the signup policy (`open`, `invite_only`,
+  `closed`).
 
 To try the Phase 2 features:
 
@@ -64,7 +95,7 @@ npm run preview -w @pulseboard/web # static build on :4173, proxying /api and /w
 ### Tests
 
 ```bash
-npm test               # builds shared, runs 62 vitest API/unit tests
+npm test               # builds shared, runs 92 vitest API/unit tests
 npm run typecheck      # all three workspaces
 ```
 
@@ -74,9 +105,29 @@ npm run typecheck      # all three workspaces
 
 - **Auth** — register / login / logout / `GET /api/me`. Multiple local accounts.
   scrypt-hashed passwords, HMAC-signed **httpOnly** session cookie, sessions table
-  (sha256 of the token, 30-day expiry).
-- **Boards** — create, list (membership-scoped), rename, delete. A board has members;
-  deleting cascades lists, cards, comments and activity.
+  (sha256 of the token, 30-day expiry). The first account on a fresh instance becomes
+  the global admin.
+- **Workspaces & roles** — personal workspace per account plus shared workspaces with
+  `owner`, `admin`, `editor`, `commenter` and `viewer` roles. Every board belongs to a
+  workspace; roles are enforced centrally on every endpoint.
+- **Board visibility** — `workspace` boards are visible to all workspace members;
+  `private` boards are visible only to the creator, the workspace owner and workspace
+  admins, and are excluded from everyone else's home list and global search.
+- **Invites** — invite existing accounts by email (instant join) or pending emails
+  (auto-joined on registration). Reusable invite links carry a role, expiry (1–30 days)
+  and max uses (1–100), with resend/revoke and a logged-out accept screen.
+- **Public links** — per-board unlisted read-only token, optional expiry, revocable,
+  works for private boards too, and is enforced server-side (no write endpoints).
+- **Admin** — global admin dashboard with system stats, user directory (search, sort,
+  active filter, pagination, last active, board counts), account lifecycle, temp-password
+  reset, content transfer-or-delete, and signup modes.
+- **Profiles** — display name, contact email, avatar colour (initials fall back to a
+  deterministic gradient), password change requiring the current password, and
+  `must_change_password` gating.
+- **Favorites & archives** — per-user favorites sort first; archived boards and
+  workspaces disappear from lists/search and reject writes until unarchived.
+- **Boards** — create, list (access-scoped), rename, move/reorder across workspaces,
+  delete. A board has members; deleting cascades lists, cards, comments and activity.
 - **Lists** — create, rename, delete, reorder. Ordered with fractional base-62 string
   ranks, so inserting never rewrites siblings.
 - **Cards** — create, edit (title/description), delete, move/reorder between lists.
@@ -252,9 +303,48 @@ pulseboard/
 | POST | `/api/cards/:cardId/checklist` | add a checklist item |
 | PATCH / DELETE | `/api/cards/:cardId/checklist/:itemId` | toggle/rename / delete an item |
 | POST | `/api/cards/:cardId/checklist/:itemId/move` | reorder an item (`prevItemId`, `nextItemId`) |
+| GET | `/api/workspaces` / POST | list my workspaces / create one |
+| GET / PATCH | `/api/workspaces/:workspaceId` | workspace detail / edit or archive |
+| GET | `/api/workspaces/:workspaceId/members` | member directory |
+| PATCH / DELETE | `/api/workspaces/:workspaceId/members/:userId` | change role / remove member |
+| POST | `/api/workspaces/:workspaceId/leave` / `.../transfer` | leave / transfer ownership |
+| GET / POST | `/api/workspaces/:workspaceId/invites` | list / create invites |
+| POST | `/api/invites/:inviteId/resend` · DELETE `/api/invites/:inviteId` | resend / revoke |
+| GET | `/api/invites/:token/preview` | public invite preview (no auth) |
+| POST | `/api/invites/:token/accept` | redeem an invite link |
+| POST | `/api/boards/:boardId/move` | move to another workspace (`workspaceId`, neighbours) |
+| PUT / DELETE | `/api/boards/:boardId/favorite` | pin / unpin |
+| GET / POST / DELETE | `/api/boards/:boardId/share` | inspect / create / revoke a public link |
+| GET | `/api/public/boards/:token` | public read-only board (no auth) |
+| GET | `/api/search?q=&limit=` | global card search across accessible boards |
+| PATCH | `/api/profile` | update display name, email, avatar colour |
+| POST | `/api/auth/change-password` | change password (current required) |
+| GET | `/api/admin/stats` / `/api/admin/users` | system stats / user directory |
+| POST / PATCH / DELETE | `/api/admin/users[/:userId]` | create / edit / delete accounts |
+| POST | `/api/admin/users/:userId/reset-password` | issue a temp password |
+| GET / PATCH | `/api/admin/settings` | read / set signup mode |
 | GET | `/api/health` | liveness |
 
-All board routes require membership (404 for unknown boards, 403 for non-members).
+All board routes resolve access through one permission function: unknown boards → 404,
+private boards the caller cannot see → 404 (no existence leak), workspace boards the
+caller cannot see → 403, archived boards/workspaces → 404. Content edits require
+`editor`+; comments require `commenter`+; board/workspace management requires the board
+owner, workspace `admin`/`owner`, or a global admin.
+
+### Roles at a glance
+
+| Capability | viewer | commenter | editor | admin | owner |
+| --- | --- | --- | --- | --- | --- |
+| View workspace boards | ✓ | ✓ | ✓ | ✓ | ✓ |
+| View private boards (as creator/owner/admin) | — | — | — | ✓ | ✓ |
+| Comment / edit cards, lists, labels, checklists | — | comment | ✓ | ✓ | ✓ |
+| Create boards in the workspace | — | — | ✓ | ✓ | ✓ |
+| Manage board settings, move/delete, public links | — | — | — | ✓ | ✓ |
+| Invite/remove members, change roles, archive workspace | — | — | — | ✓ | ✓ |
+| Transfer ownership / delete workspace | — | — | — | — | ✓ |
+
+Legacy Phase 1/2 `board_members` grants still work for workspace-visible boards (treated
+as editor access) so migrated data keeps working; they never unlock a private board.
 
 ---
 
@@ -273,19 +363,33 @@ No `.env` file is required; the defaults are intentionally local-only.
 
 ---
 
-## Known limitations (Phase 1)
+## Migration notes (Phase 3)
+
+Drizzle migration `0002_woozy_susan_delgado` is additive: it creates workspaces,
+members, invites, favorites, public shares and app settings, then backfills one personal
+workspace per existing user (`wsp_<userId>`) and moves every existing board into its
+creator's personal workspace. Existing `board_members` rows are retained for legacy
+grants. No manual step is required — `npm run db:migrate` (or API boot) applies it.
+Seeded/demo data can be rebuilt with `RESET=1 npm run seed` (Git Bash).
+
+## Known limitations (Phase 3)
 
 - **Single API process.** Rooms and presence live in memory; a second instance would not
   share broadcasts. Horizontal scaling needs Redis (or similar) pub/sub.
-- **No member management UI.** Members are created by the seed or directly in
-  `board_members`; there is no invite/leave flow yet. Board rename/delete are open to all
-  members (no owner-only enforcement).
+- **Invites are in-app only.** The API records invite links and pending email invites,
+  but no email is sent; copy the link and share it yourself.
+- **One public link per board.** Recreating a link rotates the token, invalidating the
+  previous one. Links expose the whole readable board, including descriptions, comments
+  and checklists, to anyone holding the URL.
+- **No SSO, email verification or password recovery email.** Password resets are issued
+  by an admin as a temporary password.
 - **No offline queue.** A dropped socket reconnects and refetches, but mutations made
   while offline are not queued.
 - **Activity is capped** at 100 entries per request and not paginated beyond that.
 - **Search is prefix-based** — FTS5 matches whole-token prefixes only (no stemming, fuzzy
-  matching or typo tolerance), and queries are capped at 8 tokens. Results are limited to
-  the board being viewed.
+  matching or typo tolerance), and queries are capped at 8 tokens. Board-level search
+  stays within the board; global search still matches the same FTS index but filters by
+  access, privacy, board archive and workspace archive.
 - **Presence is ephemeral and per-process** — editing state and cursors live in memory
   and vanish when the API restarts; there is no "away" indicator. The drawer marks a
   card as being edited, not particular fields.
@@ -304,6 +408,6 @@ No `.env` file is required; the defaults are intentionally local-only.
 - **Offline mutation queue** in IndexedDB with replay/merge on reconnect and pending
   badges on cards.
 - **Analytics** — throughput per list, cycle time, activity heat map, WIP limits.
-- Member invitations and owner-only destructive actions.
+- Email delivery for invites and password resets.
 - Attachments, card templates, saved filter views.
 - Postgres + Redis migration path for multi-instance deployments.

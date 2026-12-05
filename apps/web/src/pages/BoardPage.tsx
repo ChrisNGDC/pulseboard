@@ -7,7 +7,7 @@ import {
   type FormEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   DndContext,
@@ -68,6 +68,7 @@ import {
   CheckIcon,
   ChevronLeftIcon,
   CursorIcon,
+  LockIcon,
   LogOutIcon,
   PencilIcon,
   PlusIcon,
@@ -311,6 +312,20 @@ export default function BoardPage() {
   const [openCardId, setOpenCardId] = useState<string | null>(null);
   const openCardRef = useRef<string | null>(null);
   openCardRef.current = openCardId;
+
+  const [searchParams] = useSearchParams();
+  const handledCardParamRef = useRef<string | null>(null);
+  useEffect(() => {
+    const linkedCardId = searchParams.get('card');
+    if (!linkedCardId || handledCardParamRef.current === linkedCardId) return;
+    const exists = board?.lists.some((list) =>
+      list.cards.some((card) => card.id === linkedCardId),
+    );
+    if (exists) {
+      handledCardParamRef.current = linkedCardId;
+      setOpenCardId(linkedCardId);
+    }
+  }, [searchParams, board]);
 
   const [dragBoard, setDragBoard] = useState<BoardDetail | null>(null);
   const dragBoardRef = useRef<BoardDetail | null>(null);
@@ -629,13 +644,13 @@ export default function BoardPage() {
           qc.removeQueries({ queryKey: boardKey });
           qc.invalidateQueries({ queryKey: ['boards'] });
           push('info', 'This board was deleted');
-          navigate('/boards', { replace: true });
+          navigate('/', { replace: true });
           break;
         }
         case 'error': {
           if (message.code === 'not_member' || message.code === 'board_not_found') {
             push('error', 'You no longer have access to this board');
-            navigate('/boards', { replace: true });
+            navigate('/', { replace: true });
           } else if (message.code !== 'bad_message') {
             push('error', message.message);
           }
@@ -953,7 +968,7 @@ export default function BoardPage() {
           </span>
           <h1 className="mt-4 text-lg font-semibold text-white">Board unavailable</h1>
           <p className="mt-1.5 text-[13px] leading-relaxed text-slate-400">{message}</p>
-          <Link to="/boards" className="btn-primary mt-5">
+          <Link to="/" className="btn-primary mt-5">
             <ChevronLeftIcon className="h-4 w-4" />
             All boards
           </Link>
@@ -963,12 +978,14 @@ export default function BoardPage() {
   }
 
   const cardCount = board.lists.reduce((total, list) => total + list.cards.length, 0);
+  const canEdit = board.canEdit !== false;
+  const canManage = Boolean(board.canManage);
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden">
       <header className="relative z-30 shrink-0 border-b border-white/[0.06] bg-ink-950/60 backdrop-blur-xl">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5 sm:px-5">
-          <Link to="/boards" className="btn-icon shrink-0" title="All boards" aria-label="All boards">
+          <Link to="/" className="btn-icon shrink-0" title="All boards" aria-label="All boards">
             <ChevronLeftIcon className="h-4 w-4" />
           </Link>
 
@@ -998,7 +1015,7 @@ export default function BoardPage() {
                   className="field w-full max-w-sm px-2 py-1 text-[15px] font-semibold"
                   aria-label="Board name"
                 />
-              ) : (
+              ) : canManage ? (
                 <button
                   type="button"
                   onClick={startEditingName}
@@ -1010,6 +1027,15 @@ export default function BoardPage() {
                   </span>
                   <PencilIcon className="h-3.5 w-3.5 shrink-0 text-slate-600 opacity-0 transition group-hover:opacity-100" />
                 </button>
+              ) : (
+                <span className="flex min-w-0 items-center gap-1.5 px-1.5 py-0.5">
+                  <span className="truncate text-[15px] font-semibold tracking-tight text-white">
+                    {board.board.name}
+                  </span>
+                  {board.board.visibility === 'private' ? (
+                    <LockIcon className="h-3.5 w-3.5 shrink-0 text-amber-300/80" />
+                  ) : null}
+                </span>
               )}
             </div>
             <p className="mt-0.5 flex items-center gap-1.5 px-1.5 text-[11px] text-slate-500">
@@ -1021,10 +1047,17 @@ export default function BoardPage() {
                 {cardCount} card{cardCount === 1 ? '' : 's'}
               </span>
               <span className="text-slate-700">·</span>
-              <span className="inline-flex items-center gap-1">
-                <CheckIcon className="h-3 w-3 text-emerald-400/70" />
-                Autosaved
-              </span>
+              {canEdit ? (
+                <span className="inline-flex items-center gap-1">
+                  <CheckIcon className="h-3 w-3 text-emerald-400/70" />
+                  Autosaved
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-amber-300/80">
+                  <LockIcon className="h-3 w-3" />
+                  Read-only
+                </span>
+              )}
             </p>
           </div>
 
@@ -1037,6 +1070,7 @@ export default function BoardPage() {
               className="btn-icon"
               title="Board labels"
               aria-label="Board labels"
+              hidden={!canEdit}
             >
               <TagIcon className="h-4 w-4" />
             </button>
@@ -1062,7 +1096,12 @@ export default function BoardPage() {
             </button>
             <div className="mx-1 hidden h-6 w-px bg-white/[0.08] sm:block" />
             <div className="hidden items-center gap-2 sm:flex" title={user?.displayName}>
-              <Avatar name={user?.displayName ?? ''} seed={user?.id} size="xs" />
+              <Avatar
+                name={user?.displayName ?? ''}
+                seed={user?.id}
+                color={user?.avatarColor}
+                size="xs"
+              />
               <span className="max-w-[8rem] truncate text-[12px] font-medium text-slate-300">
                 {user?.displayName}
               </span>
@@ -1124,6 +1163,7 @@ export default function BoardPage() {
                     editingByCard={editingByCard}
                     dragDisabled={filtersActive}
                     filtered={filtersActive}
+                    readOnly={!canEdit}
                     onOpenCard={setOpenCardId}
                     onCreateCard={handleCreateCard}
                     onRenameList={handleRenameList}
@@ -1132,7 +1172,7 @@ export default function BoardPage() {
                 ))}
               </SortableContext>
 
-              <AddListTile onAdd={handleCreateList} busy={createList.isPending} />
+              {canEdit ? <AddListTile onAdd={handleCreateList} busy={createList.isPending} /> : null}
             </div>
 
             <DragOverlay dropAnimation={null}>{overlay}</DragOverlay>
@@ -1140,7 +1180,9 @@ export default function BoardPage() {
 
           {board.lists.length === 0 ? (
             <p className="pointer-events-none -mt-24 text-center text-[12.5px] text-slate-600">
-              Create your first list to start organizing work.
+              {canEdit
+                ? 'Create your first list to start organizing work.'
+                : 'This board has no lists yet.'}
             </p>
           ) : null}
 

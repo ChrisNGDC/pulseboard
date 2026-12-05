@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { ServerMessage } from '@pulseboard/shared';
-import { getBoardForUser } from '../lib/boards';
+import { getBoardForUser } from '../lib/permissions';
 import { parseCookieHeader, resolveSession, SESSION_COOKIE } from '../lib/session';
 
 const WS_OPEN = 1;
@@ -103,7 +103,7 @@ export function realtimeRoutes(app: FastifyInstance): void {
           return;
         }
 
-        const board = getBoardForUser(app.db, message.boardId, user.id);
+        const board = getBoardForUser(app.db, message.boardId, user);
         if (!board) {
           send({
             type: 'error',

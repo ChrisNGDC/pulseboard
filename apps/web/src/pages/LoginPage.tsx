@@ -1,6 +1,7 @@
-import { useState, type FormEvent } from 'react';
-import { Navigate, useLocation, useNavigate } from 'react-router-dom';
-import { ApiError } from '../lib/api';
+import { useEffect, useState, type FormEvent } from 'react';
+import { Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import { api, ApiError } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { Logo } from '../components/Logo';
 import { SparkIcon, UsersIcon, WifiIcon } from '../components/icons';
@@ -75,14 +76,27 @@ export default function LoginPage() {
   const { user, login, register } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const from = (location.state as { from?: string } | null)?.from ?? '/';
+  const [params] = useSearchParams();
+  const inviteToken = params.get('invite') ?? undefined;
+  const initialState = (location.state as { from?: string } | null)?.from;
+  const from = initialState ?? '/';
 
-  const [mode, setMode] = useState<Mode>('login');
+  const configQuery = useQuery({ queryKey: ['auth-config'], queryFn: api.authConfig });
+  const config = configQuery.data;
+
+  const [mode, setMode] = useState<Mode>(
+    inviteToken || params.get('mode') === 'register' ? 'register' : 'login',
+  );
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
+  const [email, setEmail] = useState(params.get('email') ?? '');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (inviteToken) setMode('register');
+  }, [inviteToken]);
 
   if (user) return <Navigate to={from} replace />;
 
@@ -93,8 +107,21 @@ export default function LoginPage() {
     try {
       if (mode === 'login') {
         await login({ username, password });
+        if (inviteToken) {
+          await api.acceptInvite(inviteToken);
+          navigate('/', { replace: true });
+          return;
+        }
       } else {
-        await register({ username, displayName: displayName || username, password });
+        await register({
+          username,
+          displayName: displayName || username,
+          password,
+          email: email.trim() || undefined,
+          inviteToken,
+        });
+        navigate(inviteToken ? '/' : from, { replace: true });
+        return;
       }
       navigate(from, { replace: true });
     } catch (err) {
@@ -119,7 +146,7 @@ export default function LoginPage() {
             .
           </h1>
           <p className="mt-4 max-w-md text-[15px] leading-relaxed text-slate-400">
-            Realtime columns, live presence and versioned cards — running entirely on your
+            Realtime columns, live presence and versioned cards â€” running entirely on your
             machine with SQLite and WebSockets.
           </p>
 
@@ -176,8 +203,20 @@ export default function LoginPage() {
             <p className="mt-1 text-sm text-slate-400">
               {mode === 'login'
                 ? 'Sign in to pick up where the team left off.'
-                : 'Create a local account — no email or password reset needed.'}
+                : 'Create a local account â€” no email or password reset needed.'}
             </p>
+
+            {config && !config.registrationOpen && mode === 'register' && !inviteToken ? (
+              <p className="mt-4 rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-sm text-amber-200">
+                Registration is closed. Ask an administrator for an account or an invite link.
+              </p>
+            ) : null}
+
+            {inviteToken ? (
+              <p className="mt-4 rounded-lg border border-indigo-400/25 bg-indigo-500/10 px-3 py-2 text-sm text-indigo-200">
+                You are joining via an invite link. Create an account (or sign in) to accept it.
+              </p>
+            ) : null}
 
             <form className="mt-6 space-y-4" onSubmit={submit}>
               <label className="block">
@@ -214,6 +253,23 @@ export default function LoginPage() {
                 </label>
               ) : null}
 
+              {mode === 'register' ? (
+                <label className="block">
+                  <span className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-slate-400">
+                    Email <span className="normal-case text-slate-500">(optional — used for invites)</span>
+                  </span>
+                  <input
+                    className="field"
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    autoComplete="email"
+                    placeholder="ana@example.com"
+                    maxLength={200}
+                  />
+                </label>
+              ) : null}
+
               <label className="block">
                 <span className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-slate-400">
                   Password
@@ -224,7 +280,7 @@ export default function LoginPage() {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                  placeholder={mode === 'login' ? '••••••••' : 'At least 8 characters'}
+                  placeholder={mode === 'login' ? 'â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢' : 'At least 8 characters'}
                   required
                   minLength={mode === 'register' ? 8 : 1}
                 />
@@ -238,7 +294,7 @@ export default function LoginPage() {
 
               <button type="submit" className="btn-primary w-full" disabled={busy}>
                 {busy
-                  ? 'Working…'
+                  ? 'Workingâ€¦'
                   : mode === 'login'
                     ? 'Sign in'
                     : 'Create account'}
@@ -249,9 +305,14 @@ export default function LoginPage() {
               <span className="font-medium text-slate-400">Demo accounts</span> (after{' '}
               <code className="rounded bg-white/5 px-1 py-0.5 text-slate-300">npm run seed</code>):
               <br />
-              <code className="text-slate-300">ana</code> / <code className="text-slate-300">password123</code>
-              {'  ·  '}
-              <code className="text-slate-300">ben</code> / <code className="text-slate-300">password123</code>
+              <code className="text-slate-300">admin</code> /{' '}
+              <code className="text-slate-300">password123</code>
+              {' · '}
+              <code className="text-slate-300">ana</code> /{' '}
+              <code className="text-slate-300">password123</code>
+              {' · '}
+              <code className="text-slate-300">ben</code> /{' '}
+              <code className="text-slate-300">password123</code>
             </div>
           </div>
         </div>

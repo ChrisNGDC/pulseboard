@@ -69,6 +69,8 @@ export function CardDrawer({
     staleTime: 30_000,
   });
   const board = boardQuery.data;
+  const canEdit = board?.canEdit !== false;
+  const canComment = board?.canComment !== false;
 
   const detailQuery = useQuery({
     queryKey: detailKey,
@@ -486,8 +488,9 @@ export function CardDrawer({
                 value={title}
                 onChange={(event) => setTitle(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === 'Enter') submit();
+                  if (event.key === 'Enter' && canEdit) submit();
                 }}
+                readOnly={!canEdit}
                 maxLength={200}
                 aria-label="Card title"
                 className="w-full rounded-xl border border-transparent bg-transparent px-2 py-1 text-xl font-semibold tracking-tight text-white outline-none transition placeholder:text-slate-600 hover:border-white/[0.06] focus:border-indigo-400/40 focus:bg-ink-950/40"
@@ -515,7 +518,9 @@ export function CardDrawer({
                     Description
                   </span>
                   <div className="flex items-center rounded-lg border border-white/[0.08] p-0.5">
-                    {(['edit', 'preview'] as const).map((mode) => (
+                    {(['edit', 'preview'] as const)
+                      .filter((mode) => mode === 'preview' || canEdit)
+                      .map((mode) => (
                       <button
                         key={mode}
                         type="button"
@@ -532,7 +537,7 @@ export function CardDrawer({
                     ))}
                   </div>
                 </div>
-                {descriptionMode === 'preview' ? (
+                {descriptionMode === 'preview' || !canEdit ? (
                   <div className="mt-1.5 min-h-[7.5rem] rounded-xl border border-white/[0.08] bg-ink-950/40 px-3 py-2.5">
                     <Markdown source={description} empty="Nothing here yet." />
                   </div>
@@ -541,8 +546,9 @@ export function CardDrawer({
                     value={description}
                     onChange={(event) => setDescription(event.target.value)}
                     onKeyDown={(event) => {
-                      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) submit();
+                      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && canEdit) submit();
                     }}
+                    readOnly={!canEdit}
                     rows={5}
                     maxLength={10_000}
                     placeholder="Add more context, acceptance criteria, links… Markdown supported."
@@ -555,7 +561,7 @@ export function CardDrawer({
                 </p>
               </div>
 
-              {dirty || save.isPending ? (
+              {canEdit && (dirty || save.isPending) ? (
                 <div className="mt-2 flex items-center justify-between gap-3 rounded-xl border border-indigo-400/20 bg-indigo-400/[0.06] px-3 py-2">
                   <p className="text-[11px] text-indigo-200/80">Unsaved changes</p>
                   <div className="flex items-center gap-2">
@@ -602,7 +608,7 @@ export function CardDrawer({
                           key={member.id}
                           type="button"
                           aria-pressed={selected}
-                          disabled={metaBusy}
+                          disabled={metaBusy || !canEdit}
                           onClick={() => toggleAssignee.mutate({ userId: member.id, assign: !selected })}
                           className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11.5px] font-medium transition ${
                             selected
@@ -636,7 +642,7 @@ export function CardDrawer({
                             key={label.id}
                             type="button"
                             aria-pressed={selected}
-                            disabled={metaBusy}
+                            disabled={metaBusy || !canEdit}
                             onClick={() => toggleLabel(label.id)}
                             className="inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11.5px] font-medium transition"
                             style={{
@@ -673,7 +679,7 @@ export function CardDrawer({
                         type="button"
                         aria-label="No accent color"
                         aria-pressed={!detail.card.color}
-                        disabled={metaBusy}
+                        disabled={metaBusy || !canEdit}
                         onClick={() => updateMeta.mutate({ color: null })}
                         className={`flex h-5 w-5 items-center justify-center rounded-full border border-dashed text-slate-500 transition hover:text-slate-200 ${
                           !detail.card.color ? 'border-slate-300/60 text-slate-200' : 'border-white/20'
@@ -688,7 +694,7 @@ export function CardDrawer({
                           title={color.name}
                           aria-label={`Set accent ${color.name}`}
                           aria-pressed={detail.card.color === color.hex}
-                          disabled={metaBusy}
+                          disabled={metaBusy || !canEdit}
                           onClick={() => updateMeta.mutate({ color: color.hex })}
                           className={`h-5 w-5 rounded-full transition ${
                             detail.card.color === color.hex
@@ -713,7 +719,7 @@ export function CardDrawer({
                         onChange={(event) =>
                           updateMeta.mutate({ dueDate: event.target.value || null })
                         }
-                        disabled={metaBusy}
+                        disabled={metaBusy || !canEdit}
                         aria-label="Due date"
                         className="field w-auto px-2 py-1.5 text-[12px] [color-scheme:dark]"
                       />
@@ -721,7 +727,7 @@ export function CardDrawer({
                         <button
                           type="button"
                           onClick={() => updateMeta.mutate({ dueDate: null })}
-                          disabled={metaBusy}
+                          disabled={metaBusy || !canEdit}
                           className="rounded-md p-1 text-slate-500 transition hover:bg-white/5 hover:text-slate-200"
                           aria-label="Clear due date"
                         >
@@ -737,6 +743,7 @@ export function CardDrawer({
               <section className="mt-7">
                 <Checklist
                   items={detail.card.checklist}
+                  readOnly={!canEdit}
                   onAdd={handleAddChecklistItem}
                   onToggle={(itemId, done) => updateChecklistItem.mutate({ itemId, patch: { done } })}
                   onRename={(itemId, title) => updateChecklistItem.mutate({ itemId, patch: { title } })}
@@ -759,7 +766,7 @@ export function CardDrawer({
                 <ul className="mt-3 space-y-3">
                   {comments.length === 0 ? (
                     <li className="rounded-xl border border-dashed border-white/[0.08] px-3 py-4 text-center text-[12px] text-slate-500">
-                      No comments yet — start the thread.
+                      {canComment ? 'No comments yet — start the thread.' : 'No comments yet.'}
                     </li>
                   ) : (
                     comments.map((item) => (
@@ -781,51 +788,61 @@ export function CardDrawer({
                   )}
                 </ul>
 
-                <form
-                  className="mt-3 flex items-end gap-2"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const body = comment.trim();
-                    if (!body || addComment.isPending) return;
-                    addComment.mutate(body);
-                  }}
-                >
-                  <textarea
-                    value={comment}
-                    onChange={(event) => setComment(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' && !event.shiftKey) {
-                        event.preventDefault();
-                        (event.currentTarget.form as HTMLFormElement | null)?.requestSubmit();
-                      }
+                {canComment ? (
+                  <form
+                    className="mt-3 flex items-end gap-2"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      const body = comment.trim();
+                      if (!body || addComment.isPending) return;
+                      addComment.mutate(body);
                     }}
-                    rows={2}
-                    maxLength={4000}
-                    placeholder="Write a comment — Markdown supported, Enter to send"
-                    className="field min-h-[2.75rem] flex-1 resize-none text-[12.5px]"
-                  />
-                  <button
-                    type="submit"
-                    className="btn-primary h-10 w-10 shrink-0 !px-0"
-                    disabled={!comment.trim() || addComment.isPending}
-                    aria-label="Send comment"
                   >
-                    <SendIcon className="h-4 w-4" />
-                  </button>
-                </form>
+                    <textarea
+                      value={comment}
+                      onChange={(event) => setComment(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' && !event.shiftKey) {
+                          event.preventDefault();
+                          (event.currentTarget.form as HTMLFormElement | null)?.requestSubmit();
+                        }
+                      }}
+                      rows={2}
+                      maxLength={4000}
+                      placeholder="Write a comment — Markdown supported, Enter to send"
+                      className="field min-h-[2.75rem] flex-1 resize-none text-[12.5px]"
+                    />
+                    <button
+                      type="submit"
+                      className="btn-primary h-10 w-10 shrink-0 !px-0"
+                      disabled={!comment.trim() || addComment.isPending}
+                      aria-label="Send comment"
+                    >
+                      <SendIcon className="h-4 w-4" />
+                    </button>
+                  </form>
+                ) : (
+                  <p className="mt-3 rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2 text-[11.5px] text-slate-500">
+                    You can read comments, but your role cannot post new ones.
+                  </p>
+                )}
               </section>
             </div>
 
             <footer className="flex items-center justify-between gap-3 border-t border-white/[0.06] px-5 py-3">
-              <p className="text-[10.5px] text-slate-600">⌘/Ctrl + Enter saves</p>
-              <button
-                type="button"
-                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-rose-300/80 transition hover:bg-rose-400/10 hover:text-rose-200"
-                onClick={() => setConfirmDelete(true)}
-              >
-                <TrashIcon className="h-3.5 w-3.5" />
-                Delete card
-              </button>
+              <p className="text-[10.5px] text-slate-600">
+                {canEdit ? '⌘/Ctrl + Enter saves' : canComment ? 'Comments only' : 'Read-only card'}
+              </p>
+              {canEdit ? (
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-rose-300/80 transition hover:bg-rose-400/10 hover:text-rose-200"
+                  onClick={() => setConfirmDelete(true)}
+                >
+                  <TrashIcon className="h-3.5 w-3.5" />
+                  Delete card
+                </button>
+              ) : null}
             </footer>
 
             <ConfirmDialog

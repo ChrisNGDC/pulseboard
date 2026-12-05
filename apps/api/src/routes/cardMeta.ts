@@ -10,9 +10,17 @@ import {
   type Card,
   type Label,
 } from '@pulseboard/shared';
-import { boardMembers, cardAssignees, cardLabels, cards, labels, users } from '../db/schema';
+import {
+  boardMembers,
+  cardAssignees,
+  cardLabels,
+  cards,
+  labels,
+  users,
+  workspaceMembers,
+} from '../db/schema';
 import { logAndBroadcast } from '../lib/activity';
-import { requireBoardMembership } from '../lib/boards';
+import { requireBoardAccess } from '../lib/permissions';
 import { loadSerializedCard, type CardRow } from '../lib/cards';
 import { badRequest, notFound } from '../lib/errors';
 import { authenticate } from '../lib/guard';
@@ -59,16 +67,29 @@ export function cardMetaRoutes(app: FastifyInstance): void {
     const user = req.user!;
     const { cardId } = req.params as { cardId: string };
     const row = loadCard(app, cardId);
-    requireBoardMembership(app.db, row.boardId, user.id);
+    const access = requireBoardAccess(app.db, row.boardId, user, 'edit');
     const input = assignCardInputSchema.parse(req.body);
 
-    const member = app.db
+    const workspaceMember = app.db
+      .select({ displayName: users.displayName })
+      .from(workspaceMembers)
+      .innerJoin(users, eq(users.id, workspaceMembers.userId))
+      .where(
+        and(
+          eq(workspaceMembers.workspaceId, access.board.workspaceId),
+          eq(workspaceMembers.userId, input.userId),
+        ),
+      )
+      .get();
+    const directMember = app.db
       .select({ displayName: users.displayName })
       .from(boardMembers)
       .innerJoin(users, eq(users.id, boardMembers.userId))
       .where(and(eq(boardMembers.boardId, row.boardId), eq(boardMembers.userId, input.userId)))
       .get();
-    if (!member) throw badRequest('Only board members can be assigned');
+    if (!workspaceMember && !directMember) {
+      throw badRequest('Only workspace members can be assigned');
+    }
 
     app.db
       .insert(cardAssignees)
@@ -84,7 +105,7 @@ export function cardMetaRoutes(app: FastifyInstance): void {
     const user = req.user!;
     const { cardId, userId } = req.params as { cardId: string; userId: string };
     const row = loadCard(app, cardId);
-    requireBoardMembership(app.db, row.boardId, user.id);
+    requireBoardAccess(app.db, row.boardId, user, 'edit');
 
     app.db
       .delete(cardAssignees)
@@ -101,7 +122,7 @@ export function cardMetaRoutes(app: FastifyInstance): void {
     const user = req.user!;
     const { cardId } = req.params as { cardId: string };
     const row = loadCard(app, cardId);
-    requireBoardMembership(app.db, row.boardId, user.id);
+    requireBoardAccess(app.db, row.boardId, user, 'edit');
     const input = setCardLabelsInputSchema.parse(req.body);
     const labelIds = Array.from(new Set(input.labelIds));
 
@@ -131,7 +152,7 @@ export function cardMetaRoutes(app: FastifyInstance): void {
   app.post('/api/boards/:boardId/labels', async (req, reply) => {
     const user = req.user!;
     const { boardId } = req.params as { boardId: string };
-    requireBoardMembership(app.db, boardId, user.id);
+    requireBoardAccess(app.db, boardId, user, 'edit');
     const input = createLabelInputSchema.parse(req.body);
 
     const label: Label = {
@@ -158,7 +179,7 @@ export function cardMetaRoutes(app: FastifyInstance): void {
     const { labelId } = req.params as { labelId: string };
     const existing = app.db.select().from(labels).where(eq(labels.id, labelId)).get();
     if (!existing) throw notFound('Label not found');
-    requireBoardMembership(app.db, existing.boardId, user.id);
+    requireBoardAccess(app.db, existing.boardId, user, 'edit');
 
     const input = updateLabelInputSchema.parse(req.body);
     const label = app.db
@@ -183,7 +204,7 @@ export function cardMetaRoutes(app: FastifyInstance): void {
     const { labelId } = req.params as { labelId: string };
     const existing = app.db.select().from(labels).where(eq(labels.id, labelId)).get();
     if (!existing) throw notFound('Label not found');
-    requireBoardMembership(app.db, existing.boardId, user.id);
+    requireBoardAccess(app.db, existing.boardId, user, 'edit');
 
     app.db.delete(labels).where(eq(labels.id, labelId)).run();
 

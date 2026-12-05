@@ -14,6 +14,7 @@ interface AuthValue {
   login: (input: LoginInput) => Promise<void>;
   register: (input: RegisterInput) => Promise<void>;
   logout: () => Promise<void>;
+  updateUser: (user: User) => void;
 }
 
 const AuthContext = createContext<AuthValue | null>(null);
@@ -47,12 +48,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const user = await api.login(input);
     queryClient.setQueryData(['me'], user);
     await queryClient.invalidateQueries({ queryKey: ['boards'] });
+    await queryClient.invalidateQueries({ queryKey: ['workspaces'] });
   };
 
   const register = async (input: RegisterInput) => {
     const user = await api.register(input);
     queryClient.setQueryData(['me'], user);
     await queryClient.invalidateQueries({ queryKey: ['boards'] });
+    await queryClient.invalidateQueries({ queryKey: ['workspaces'] });
   };
 
   const logout = async () => {
@@ -66,7 +69,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ user: meQuery.data ?? null, loading: meQuery.isPending, login, register, logout }}
+      value={{
+        user: meQuery.data ?? null,
+        loading: meQuery.isPending,
+        login,
+        register,
+        logout,
+        updateUser: (user: User) => queryClient.setQueryData(['me'], user),
+      }}
     >
       {children}
     </AuthContext.Provider>

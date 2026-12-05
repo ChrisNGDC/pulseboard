@@ -9,9 +9,58 @@ export const users = sqliteTable('users', {
   id: text('id').primaryKey(),
   username: text('username').notNull().unique(),
   displayName: text('display_name').notNull(),
+  /** Optional contact address, used for workspace invites. */
+  email: text('email').unique(),
   passwordHash: text('password_hash').notNull(),
+  role: text('role').notNull().default('user'),
+  isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
+  mustChangePassword: integer('must_change_password', { mode: 'boolean' })
+    .notNull()
+    .default(false),
+  /** Hex from the shared palette; null falls back to the generated gradient. */
+  avatarColor: text('avatar_color'),
+  lastSeenAt: text('last_seen_at'),
   createdAt: text('created_at').notNull(),
 });
+
+export const workspaces = sqliteTable(
+  'workspaces',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    icon: text('icon'),
+    color: text('color').notNull().default('#6366f1'),
+    ownerId: text('owner_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    description: text('description').notNull().default(''),
+    isPersonal: integer('is_personal', { mode: 'boolean' }).notNull().default(false),
+    archivedAt: text('archived_at'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [
+    index('workspaces_owner_idx').on(t.ownerId),
+  ],
+);
+
+export const workspaceMembers = sqliteTable(
+  'workspace_members',
+  {
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    role: text('role').notNull(),
+    joinedAt: text('joined_at').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.userId] }),
+    index('workspace_members_user_idx').on(t.userId),
+  ],
+);
 
 export const sessions = sqliteTable(
   'sessions',
@@ -27,15 +76,29 @@ export const sessions = sqliteTable(
   (t) => [index('sessions_user_idx').on(t.userId)],
 );
 
-export const boards = sqliteTable('boards', {
-  id: text('id').primaryKey(),
-  name: text('name').notNull(),
-  ownerId: text('owner_id')
-    .notNull()
-    .references(() => users.id, { onDelete: 'cascade' }),
-  createdAt: text('created_at').notNull(),
-  updatedAt: text('updated_at').notNull(),
-});
+export const boards = sqliteTable(
+  'boards',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    ownerId: text('owner_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    visibility: text('visibility').notNull().default('workspace'),
+    /** Fractional rank for ordering boards inside a workspace. */
+    rank: text('rank').notNull().default('V'),
+    archivedAt: text('archived_at'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [
+    index('boards_workspace_idx').on(t.workspaceId, t.rank),
+    index('boards_owner_idx').on(t.ownerId),
+  ],
+);
 
 export const boardMembers = sqliteTable(
   'board_members',
@@ -201,3 +264,70 @@ export const checklistItems = sqliteTable(
   },
   (t) => [index('checklist_card_idx').on(t.cardId, t.rank)],
 );
+
+export const invites = sqliteTable(
+  'invites',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    /** Null for reusable link invites. */
+    email: text('email'),
+    role: text('role').notNull(),
+    token: text('token').notNull().unique(),
+    /** Null means no expiry. */
+    expiresAt: text('expires_at'),
+    maxUses: integer('max_uses').notNull().default(1),
+    usedCount: integer('used_count').notNull().default(0),
+    status: text('status').notNull().default('active'),
+    createdBy: text('created_by')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    createdAt: text('created_at').notNull(),
+  },
+  (t) => [
+    index('invites_workspace_idx').on(t.workspaceId),
+    index('invites_email_idx').on(t.email),
+  ],
+);
+
+export const boardShares = sqliteTable(
+  'board_shares',
+  {
+    boardId: text('board_id')
+      .primaryKey()
+      .references(() => boards.id, { onDelete: 'cascade' }),
+    token: text('token').notNull().unique(),
+    expiresAt: text('expires_at'),
+    revokedAt: text('revoked_at'),
+    createdBy: text('created_by')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    createdAt: text('created_at').notNull(),
+  },
+  (t) => [index('board_shares_token_idx').on(t.token)],
+);
+
+export const favorites = sqliteTable(
+  'favorites',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    boardId: text('board_id')
+      .notNull()
+      .references(() => boards.id, { onDelete: 'cascade' }),
+    createdAt: text('created_at').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.boardId] }),
+    index('favorites_user_idx').on(t.userId),
+  ],
+);
+
+export const appSettings = sqliteTable('app_settings', {
+  key: text('key').primaryKey(),
+  value: text('value').notNull(),
+  updatedAt: text('updated_at').notNull(),
+});

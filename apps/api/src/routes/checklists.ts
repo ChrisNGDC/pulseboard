@@ -9,7 +9,7 @@ import {
 } from '@pulseboard/shared';
 import { cards, checklistItems } from '../db/schema';
 import { logAndBroadcast } from '../lib/activity';
-import { requireBoardMembership } from '../lib/boards';
+import { requireBoardAccess } from '../lib/permissions';
 import { loadSerializedCard, type CardRow } from '../lib/cards';
 import { badRequest, notFound } from '../lib/errors';
 import { authenticate } from '../lib/guard';
@@ -70,7 +70,7 @@ export function checklistRoutes(app: FastifyInstance): void {
     const user = req.user!;
     const { cardId } = req.params as { cardId: string };
     const row = loadCard(app, cardId);
-    requireBoardMembership(app.db, row.boardId, user.id);
+    requireBoardAccess(app.db, row.boardId, user, 'edit');
     const input = createChecklistItemInputSchema.parse(req.body);
     const now = new Date().toISOString();
 
@@ -95,7 +95,7 @@ export function checklistRoutes(app: FastifyInstance): void {
     const user = req.user!;
     const { cardId, itemId } = req.params as { cardId: string; itemId: string };
     const row = loadCard(app, cardId);
-    requireBoardMembership(app.db, row.boardId, user.id);
+    requireBoardAccess(app.db, row.boardId, user, 'edit');
     const item = loadItem(app, row.id, itemId);
     const input = updateChecklistItemInputSchema.parse(req.body);
 
@@ -117,7 +117,7 @@ export function checklistRoutes(app: FastifyInstance): void {
     const user = req.user!;
     const { cardId, itemId } = req.params as { cardId: string; itemId: string };
     const row = loadCard(app, cardId);
-    requireBoardMembership(app.db, row.boardId, user.id);
+    requireBoardAccess(app.db, row.boardId, user, 'edit');
     const item = loadItem(app, row.id, itemId);
 
     app.db.delete(checklistItems).where(eq(checklistItems.id, item.id)).run();
@@ -130,7 +130,7 @@ export function checklistRoutes(app: FastifyInstance): void {
     const user = req.user!;
     const { cardId, itemId } = req.params as { cardId: string; itemId: string };
     const row = loadCard(app, cardId);
-    requireBoardMembership(app.db, row.boardId, user.id);
+    requireBoardAccess(app.db, row.boardId, user, 'edit');
     const item = loadItem(app, row.id, itemId);
     const input = moveChecklistItemInputSchema.parse(req.body ?? {});
 

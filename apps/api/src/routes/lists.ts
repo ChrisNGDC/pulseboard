@@ -10,7 +10,7 @@ import {
 } from '@pulseboard/shared';
 import { lists } from '../db/schema';
 import { logAndBroadcast } from '../lib/activity';
-import { requireBoardMembership } from '../lib/boards';
+import { requireBoardAccess } from '../lib/permissions';
 import { badRequest, notFound } from '../lib/errors';
 import { authenticate } from '../lib/guard';
 import { rankBetweenOrBadRequest, rankForAppend } from '../lib/rank';
@@ -46,7 +46,7 @@ export function listRoutes(app: FastifyInstance): void {
   app.post('/api/boards/:boardId/lists', async (req, reply) => {
     const user = req.user!;
     const { boardId } = req.params as { boardId: string };
-    requireBoardMembership(app.db, boardId, user.id);
+    requireBoardAccess(app.db, boardId, user, 'edit');
     const input = createListInputSchema.parse(req.body);
     const now = new Date().toISOString();
 
@@ -81,7 +81,7 @@ export function listRoutes(app: FastifyInstance): void {
     const user = req.user!;
     const { listId } = req.params as { listId: string };
     const list = loadList(app, listId);
-    requireBoardMembership(app.db, list.boardId, user.id);
+    requireBoardAccess(app.db, list.boardId, user, 'edit');
     const input = updateListInputSchema.parse(req.body);
 
     const updated = app.db
@@ -111,7 +111,7 @@ export function listRoutes(app: FastifyInstance): void {
     const user = req.user!;
     const { listId } = req.params as { listId: string };
     const list = loadList(app, listId);
-    requireBoardMembership(app.db, list.boardId, user.id);
+    requireBoardAccess(app.db, list.boardId, user, 'edit');
 
     app.db.delete(lists).where(eq(lists.id, list.id)).run();
 
@@ -135,7 +135,7 @@ export function listRoutes(app: FastifyInstance): void {
     const user = req.user!;
     const { listId } = req.params as { listId: string };
     const list = loadList(app, listId);
-    requireBoardMembership(app.db, list.boardId, user.id);
+    requireBoardAccess(app.db, list.boardId, user, 'edit');
     const input = moveListInputSchema.parse(req.body ?? {});
 
     if (input.prevListId === list.id || input.nextListId === list.id) {

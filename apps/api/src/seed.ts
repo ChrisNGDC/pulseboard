@@ -4,32 +4,76 @@ import { createDb } from './db/client';
 import {
   activity,
   boardMembers,
+  boardShares,
   boards,
   cardAssignees,
   cardLabels,
   cards,
   checklistItems,
   comments,
+  favorites,
+  invites,
   labels,
   lists,
   users,
+  workspaceMembers,
+  workspaces,
 } from './db/schema';
+import { createPersonalWorkspace } from './lib/accounts';
 import { hashPassword } from './lib/password';
 import { rankForAppend } from './lib/rank';
+import { setSignupMode } from './lib/settings';
 
 /**
- * Idempotent demo seed.
+ * Idempotent demo seed for the multi-tenant app.
  *
- * Fixed IDs mean re-running is safe: nothing is duplicated and an existing
- * demo board is left untouched. Pass `RESET=1` to wipe and rebuild it.
+ * Accounts (password `password123`):
+ *   - admin / Avery Admin  (global admin)
+ *   - ana   / Ana Torres   (owner of the Acme Product workspace)
+ *   - ben   / Ben Okafor   (editor in Acme Product)
+ *
+ * Demonstrates personal + shared workspaces, a private board, an invite link,
+ * a pending email invite, a public board link and favourites.
+ * Re-running is safe; pass RESET=1 to wipe and rebuild the demo data.
  */
 
 const DB_PATH = process.env.DB_PATH ?? path.resolve(process.cwd(), 'data/pulseboard.db');
 const PASSWORD = 'password123';
 
-const ANA = { id: 'usr_ana', username: 'ana', displayName: 'Ana Torres' };
-const BEN = { id: 'usr_ben', username: 'ben', displayName: 'Ben Okafor' };
+const ADMIN = {
+  id: 'usr_admin',
+  username: 'admin',
+  displayName: 'Avery Admin',
+  email: 'admin@pulseboard.local',
+  avatarColor: '#818cf8',
+  role: 'admin',
+};
+const ANA = {
+  id: 'usr_ana',
+  username: 'ana',
+  displayName: 'Ana Torres',
+  email: 'ana@pulseboard.local',
+  avatarColor: '#22d3ee',
+  role: 'user',
+};
+const BEN = {
+  id: 'usr_ben',
+  username: 'ben',
+  displayName: 'Ben Okafor',
+  email: 'ben@pulseboard.local',
+  avatarColor: '#34d399',
+  role: 'user',
+};
+const PEOPLE = [ADMIN, ANA, BEN];
+
 const BOARD_ID = 'brd_demo';
+const PRIVATE_BOARD_ID = 'brd_private';
+const BEN_BOARD_ID = 'brd_ben_ideas';
+const TEAM_WORKSPACE_ID = 'wsp_team';
+
+const PUBLIC_TOKEN = 'demo-public-link';
+const INVITE_LINK_TOKEN = 'demo-invite-link';
+const PENDING_INVITE_TOKEN = 'demo-pending-invite';
 
 type SeedCard = {
   id: string;
@@ -194,9 +238,13 @@ async function main() {
   const { db, sqlite } = createDb(DB_PATH);
 
   if (process.env.RESET === '1') {
-    db.delete(boards).where(eq(boards.id, BOARD_ID)).run();
-    db.delete(users).where(eq(users.id, ANA.id)).run();
-    db.delete(users).where(eq(users.id, BEN.id)).run();
+    for (const id of [BOARD_ID, PRIVATE_BOARD_ID, BEN_BOARD_ID]) {
+      db.delete(boards).where(eq(boards.id, id)).run();
+    }
+    db.delete(workspaces).where(eq(workspaces.id, TEAM_WORKSPACE_ID)).run();
+    for (const person of PEOPLE) {
+      db.delete(users).where(eq(users.id, person.id)).run();
+    }
     console.log('Removed existing demo data (RESET=1).');
   }
 
@@ -206,43 +254,140 @@ async function main() {
   const dateIn = (days: number) =>
     new Date(now.getTime() + days * 86_400_000).toISOString().slice(0, 10);
 
-  for (const person of [ANA, BEN]) {
+  for (const person of PEOPLE) {
+    const createdAt = at(60 * 24 * 30);
     db.insert(users)
       .values({
         id: person.id,
         username: person.username,
         displayName: person.displayName,
+        email: person.email,
         passwordHash,
-        createdAt: at(60 * 24 * 30),
+        role: person.role,
+        isActive: true,
+        mustChangePassword: false,
+        avatarColor: person.avatarColor,
+        lastSeenAt: at(5),
+        createdAt,
+      })
+      .onConflictDoUpdate({
+        target: users.id,
+        set: {
+          username: person.username,
+          displayName: person.displayName,
+          email: person.email,
+          passwordHash,
+          role: person.role,
+          isActive: true,
+          mustChangePassword: false,
+          avatarColor: person.avatarColor,
+        },
+      })
+      .run();
+    createPersonalWorkspace(db, { id: person.id, displayName: person.displayName, createdAt });
+  }
+
+  setSignupMode(db, 'open');
+
+  const existing = db.select().from(boards).where(eq(boards.id, BOARD_ID)).get();
+  if (existing) {
+    console.log(`Demo board already exists (${BOARD_ID}) — nothing to do.`);
+    console.log(`Sign in as admin, ana or ben with password "${PASSWORD}".`);
+    sqlite.close();
+    return;
+  }
+
+  /* ------------------------------ team workspace ----------------------------- */
+
+  db.insert(workspaces)
+    .values({
+      id: TEAM_WORKSPACE_ID,
+      name: 'Acme Product',
+      icon: '🚀',
+      color: '#6366f1',
+      ownerId: ANA.id,
+      description: 'Shared product team workspace — Ana owns it, Ben edits.',
+      isPersonal: false,
+      archivedAt: null,
+      createdAt: at(60 * 24 * 20),
+      updatedAt: at(30),
+    })
+    .onConflictDoNothing()
+    .run();
+
+  for (const membership of [
+    { userId: ANA.id, role: 'owner' },
+    { userId: BEN.id, role: 'editor' },
+  ]) {
+    db.insert(workspaceMembers)
+      .values({
+        workspaceId: TEAM_WORKSPACE_ID,
+        userId: membership.userId,
+        role: membership.role,
+        joinedAt: at(60 * 24 * 20),
       })
       .onConflictDoNothing()
       .run();
   }
 
-  const existingBoard = db.select().from(boards).where(eq(boards.id, BOARD_ID)).get();
-  if (existingBoard) {
-    console.log(`Demo board already exists (${BOARD_ID}) — nothing to do.`);
-    console.log(`Sign in as ${ANA.username} or ${BEN.username} with password "${PASSWORD}".`);
-    sqlite.close();
-    return;
-  }
+  /* --------------------------------- boards --------------------------------- */
 
   db.insert(boards)
     .values({
       id: BOARD_ID,
       name: 'Pulseboard Demo',
       ownerId: ANA.id,
+      workspaceId: TEAM_WORKSPACE_ID,
+      visibility: 'workspace',
+      rank: '00000001',
+      archivedAt: null,
       createdAt: at(60 * 24 * 6),
       updatedAt: at(12),
     })
     .run();
 
-  for (const person of [ANA, BEN]) {
-    db.insert(boardMembers)
-      .values({ boardId: BOARD_ID, userId: person.id, addedAt: at(60 * 24 * 6) })
-      .onConflictDoNothing()
-      .run();
+  db.insert(boards)
+    .values({
+      id: PRIVATE_BOARD_ID,
+      name: 'Hiring plan (private)',
+      ownerId: ANA.id,
+      workspaceId: TEAM_WORKSPACE_ID,
+      visibility: 'private',
+      rank: '00000002',
+      archivedAt: null,
+      createdAt: at(60 * 24 * 4),
+      updatedAt: at(60),
+    })
+    .run();
+
+  db.insert(boards)
+    .values({
+      id: BEN_BOARD_ID,
+      name: 'Ben’s ideas',
+      ownerId: BEN.id,
+      workspaceId: `wsp_${BEN.id}`,
+      visibility: 'workspace',
+      rank: '00000001',
+      archivedAt: null,
+      createdAt: at(60 * 24 * 3),
+      updatedAt: at(120),
+    })
+    .run();
+
+  for (const [boardId, userIds] of [
+    [BOARD_ID, [ANA.id, BEN.id]],
+    [PRIVATE_BOARD_ID, [ANA.id]],
+    [BEN_BOARD_ID, [BEN.id]],
+  ] as const) {
+    for (const userId of userIds) {
+      db.insert(boardMembers)
+        .values({ boardId, userId, addedAt: at(60 * 24 * 6) })
+        .onConflictDoNothing()
+        .run();
+    }
   }
+
+  /* ------------------------------ demo board content ------------------------------ */
 
   const listRanks = new Map<string, string>();
   let lastListRank: string | null = null;
@@ -340,6 +485,125 @@ async function main() {
       .run();
   }
 
+  /* ----------------------------- private + personal ----------------------------- */
+
+  db.insert(lists)
+    .values({
+      id: 'lst_hiring',
+      boardId: PRIVATE_BOARD_ID,
+      title: 'Candidates',
+      rank: rankForAppend(null),
+      createdAt: at(60 * 24 * 4),
+      updatedAt: at(60 * 24 * 4),
+    })
+    .run();
+  db.insert(cards)
+    .values({
+      id: 'crd_private_note',
+      boardId: PRIVATE_BOARD_ID,
+      listId: 'lst_hiring',
+      title: 'Offer package draft',
+      description: 'Confidential — only Ana, the workspace owner, and workspace admins can see this.',
+      color: null,
+      dueDate: null,
+      rank: rankForAppend(null),
+      version: 1,
+      createdAt: at(60 * 24 * 4),
+      updatedAt: at(60),
+      createdBy: ANA.id,
+    })
+    .run();
+
+  db.insert(lists)
+    .values({
+      id: 'lst_ben_ideas',
+      boardId: BEN_BOARD_ID,
+      title: 'Ideas',
+      rank: rankForAppend(null),
+      createdAt: at(60 * 24 * 3),
+      updatedAt: at(60 * 24 * 3),
+    })
+    .run();
+  db.insert(cards)
+    .values({
+      id: 'crd_ben_idea',
+      boardId: BEN_BOARD_ID,
+      listId: 'lst_ben_ideas',
+      title: 'Keyboard shortcuts cheatsheet',
+      description: 'A personal board living in Ben’s personal workspace.',
+      color: null,
+      dueDate: null,
+      rank: rankForAppend(null),
+      version: 1,
+      createdAt: at(60 * 24 * 3),
+      updatedAt: at(120),
+      createdBy: BEN.id,
+    })
+    .run();
+
+  /* -------------------------------- favourites -------------------------------- */
+
+  for (const [userId, boardId] of [
+    [ANA.id, BOARD_ID],
+    [ANA.id, PRIVATE_BOARD_ID],
+    [BEN.id, BOARD_ID],
+  ] as const) {
+    db.insert(favorites)
+      .values({ userId, boardId, createdAt: at(60) })
+      .onConflictDoNothing()
+      .run();
+  }
+
+  /* ------------------------------ invites + share ------------------------------ */
+
+  db.insert(invites)
+    .values({
+      id: 'inv_link_demo',
+      workspaceId: TEAM_WORKSPACE_ID,
+      email: null,
+      role: 'editor',
+      token: INVITE_LINK_TOKEN,
+      expiresAt: new Date(now.getTime() + 14 * 86_400_000).toISOString(),
+      maxUses: 10,
+      usedCount: 0,
+      status: 'active',
+      createdBy: ANA.id,
+      createdAt: at(60 * 24),
+    })
+    .onConflictDoNothing()
+    .run();
+
+  db.insert(invites)
+    .values({
+      id: 'inv_email_demo',
+      workspaceId: TEAM_WORKSPACE_ID,
+      email: 'newhire@example.com',
+      role: 'commenter',
+      token: PENDING_INVITE_TOKEN,
+      expiresAt: new Date(now.getTime() + 7 * 86_400_000).toISOString(),
+      maxUses: 1,
+      usedCount: 0,
+      status: 'active',
+      createdBy: ANA.id,
+      createdAt: at(60 * 12),
+    })
+    .onConflictDoNothing()
+    .run();
+
+  db.insert(boardShares)
+    .values({
+      boardId: BOARD_ID,
+      token: PUBLIC_TOKEN,
+      expiresAt: null,
+      revokedAt: null,
+      createdBy: ANA.id,
+      createdAt: at(60 * 2),
+    })
+    .onConflictDoNothing()
+    .run();
+
+  /* --------------------------------- activity --------------------------------- */
+
   type SeedActivity = {
     actorId: string;
     type: string;
@@ -419,12 +683,16 @@ async function main() {
 
   sqlite.close();
 
-  console.log('Seeded the Pulseboard demo workspace:');
-  console.log(`  users:  ${ANA.username} / ${BEN.username}  (password "${PASSWORD}")`);
-  console.log(`  board:  ${BOARD_ID} “Pulseboard Demo” with ${SEED_LISTS.length} lists, ${SEED_CARDS.length} cards`);
-  console.log(`  extras: ${SEED_LABELS.length} labels, assignees, due dates and checklists`);
-  console.log(`  db:     ${DB_PATH}`);
-  console.log('Re-running is safe; set RESET=1 to rebuild the demo board.');
+  console.log('Seeded the Pulseboard multi-tenant demo:');
+  console.log(`  accounts: admin (global admin), ana (workspace owner), ben (editor) — password "${PASSWORD}"`);
+  console.log(`  workspaces: 3 personal + “Acme Product” (${TEAM_WORKSPACE_ID})`);
+  console.log(`  boards: “Pulseboard Demo”, “Hiring plan (private)”, “Ben’s ideas”`);
+  console.log(`  invite link:  /invite/${INVITE_LINK_TOKEN}  (editor, 14 days, 10 uses)`);
+  console.log(`  pending invite: newhire@example.com (commenter)`);
+  console.log(`  public link:  /share/${PUBLIC_TOKEN}  → Pulseboard Demo`);
+  console.log(`  favorites: ana → demo + private, ben → demo`);
+  console.log(`  db: ${DB_PATH}`);
+  console.log('Re-running is safe; set RESET=1 to rebuild the demo data.');
 }
 
 main().catch((error) => {

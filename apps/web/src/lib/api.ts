@@ -1,7 +1,10 @@
 import type {
   ActivityEvent,
+  AdminStats,
+  AuthConfig,
   Board,
   BoardDetail,
+  BoardShare,
   Card,
   CardDetail,
   CardFilterQuery,
@@ -11,16 +14,26 @@ import type {
   CreateCommentInput,
   CreateLabelInput,
   CreateListInput,
+  CreateWorkspaceInput,
+  GlobalSearchResult,
+  Invite,
+  InviteInput,
   Label,
   LoginInput,
+  MoveBoardInput,
   MoveCardInput,
   MoveChecklistItemInput,
   MoveListInput,
   RegisterInput,
+  SignupMode,
   UpdateCardInput,
   UpdateChecklistItemInput,
   UpdateLabelInput,
+  UpdateWorkspaceInput,
   User,
+  Workspace,
+  WorkspaceMember,
+  WorkspaceRole,
 } from '@pulseboard/shared';
 
 export class ApiError extends Error {
@@ -38,6 +51,8 @@ export class ApiError extends Error {
     this.name = 'ApiError';
   }
 }
+
+export type DirectoryUser = User & { boardCount: number };
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
@@ -73,7 +88,22 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+export interface InvitePreview {
+  invite: Invite & {
+    workspace?: { id: string; name: string; icon: string | null; color: string };
+  };
+  usable: boolean;
+  workspaceArchived: boolean;
+}
+
+export interface WorkspaceInvite extends Invite {
+  link: string;
+  workspace?: { id: string; name: string; icon: string | null; color: string };
+}
+
 export const api = {
+  authConfig: () => request<AuthConfig>('/api/auth/config'),
+
   me: () => request<{ user: User }>('/api/me').then((r) => r.user),
 
   register: (input: RegisterInput) =>
@@ -90,12 +120,101 @@ export const api = {
 
   logout: () => request<{ ok: true }>('/api/auth/logout', { method: 'POST' }),
 
+  changePassword: (input: { currentPassword: string; newPassword: string }) =>
+    request<{ user: User }>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }).then((r) => r.user),
+
+  updateProfile: (input: {
+    displayName?: string;
+    email?: string | null;
+    avatarColor?: string | null;
+  }) =>
+    request<{ user: User }>('/api/profile', {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    }).then((r) => r.user),
+
+  /* ------------------------------- workspaces ------------------------------- */
+
+  listWorkspaces: () =>
+    request<{ workspaces: Workspace[] }>('/api/workspaces').then((r) => r.workspaces),
+
+  getWorkspace: (workspaceId: string) =>
+    request<{ workspace: Workspace }>(`/api/workspaces/${workspaceId}`).then((r) => r.workspace),
+
+  createWorkspace: (input: CreateWorkspaceInput) =>
+    request<{ workspace: Workspace }>('/api/workspaces', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }).then((r) => r.workspace),
+
+  updateWorkspace: (workspaceId: string, input: UpdateWorkspaceInput) =>
+    request<{ workspace: Workspace }>(`/api/workspaces/${workspaceId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    }).then((r) => r.workspace),
+
+  listMembers: (workspaceId: string) =>
+    request<{ members: WorkspaceMember[] }>(`/api/workspaces/${workspaceId}/members`).then(
+      (r) => r.members,
+    ),
+
+  updateMemberRole: (workspaceId: string, userId: string, role: Exclude<WorkspaceRole, 'owner'>) =>
+    request<{ member: { userId: string; role: WorkspaceRole } }>(
+      `/api/workspaces/${workspaceId}/members/${userId}`,
+      { method: 'PATCH', body: JSON.stringify({ role }) },
+    ),
+
+  removeMember: (workspaceId: string, userId: string) =>
+    request<{ ok: true }>(`/api/workspaces/${workspaceId}/members/${userId}`, {
+      method: 'DELETE',
+    }),
+
+  leaveWorkspace: (workspaceId: string) =>
+    request<{ ok: true }>(`/api/workspaces/${workspaceId}/leave`, { method: 'POST' }),
+
+  transferWorkspace: (workspaceId: string, userId: string) =>
+    request<{ ok: true }>(`/api/workspaces/${workspaceId}/transfer`, {
+      method: 'POST',
+      body: JSON.stringify({ userId }),
+    }),
+
+  listInvites: (workspaceId: string) =>
+    request<{ invites: WorkspaceInvite[] }>(`/api/workspaces/${workspaceId}/invites`).then(
+      (r) => r.invites,
+    ),
+
+  createInvite: (workspaceId: string, input: InviteInput) =>
+    request<{ invite: WorkspaceInvite; addedExisting: boolean }>(
+      `/api/workspaces/${workspaceId}/invites`,
+      { method: 'POST', body: JSON.stringify(input) },
+    ),
+
+  revokeInvite: (inviteId: string) =>
+    request<{ ok: true }>(`/api/invites/${inviteId}`, { method: 'DELETE' }),
+
+  resendInvite: (inviteId: string) =>
+    request<{ invite: WorkspaceInvite }>(`/api/invites/${inviteId}/resend`, { method: 'POST' }),
+
+  previewInvite: (token: string) =>
+    request<InvitePreview>(`/api/invites/${encodeURIComponent(token)}/preview`),
+
+  acceptInvite: (token: string) =>
+    request<{ workspaceId: string; role: WorkspaceRole; alreadyMember: boolean }>(
+      `/api/invites/${encodeURIComponent(token)}/accept`,
+      { method: 'POST' },
+    ),
+
+  /* --------------------------------- boards --------------------------------- */
+
   listBoards: () => request<{ boards: Board[] }>('/api/boards').then((r) => r.boards),
 
-  createBoard: (name: string) =>
+  createBoard: (input: { name: string; workspaceId?: string; visibility?: 'workspace' | 'private' }) =>
     request<{ board: Board }>('/api/boards', {
       method: 'POST',
-      body: JSON.stringify({ name }),
+      body: JSON.stringify(input),
     }).then((r) => r.board),
 
   renameBoard: (boardId: string, name: string) =>
@@ -104,10 +223,49 @@ export const api = {
       body: JSON.stringify({ name }),
     }).then((r) => r.board),
 
+  updateBoard: (
+    boardId: string,
+    input: { name?: string; visibility?: 'workspace' | 'private'; archived?: boolean },
+  ) =>
+    request<{ board: Board }>(`/api/boards/${boardId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    }).then((r) => r.board),
+
   deleteBoard: (boardId: string) =>
     request<{ ok: true }>(`/api/boards/${boardId}`, { method: 'DELETE' }),
 
+  moveBoard: (boardId: string, input: MoveBoardInput) =>
+    request<{ board: Board }>(`/api/boards/${boardId}/move`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }).then((r) => r.board),
+
+  favoriteBoard: (boardId: string, favorite: boolean) =>
+    request<{ favorite: boolean }>(`/api/boards/${boardId}/favorite`, {
+      method: favorite ? 'PUT' : 'DELETE',
+    }).then((r) => r.favorite),
+
   getBoard: (boardId: string) => request<BoardDetail>(`/api/boards/${boardId}`),
+
+  getPublicBoard: (token: string) =>
+    request<BoardDetail & { share: BoardShare | null }>(
+      `/api/public/boards/${encodeURIComponent(token)}`,
+    ),
+
+  getShare: (boardId: string) =>
+    request<{ share: (BoardShare & { url?: string }) | null }>(`/api/boards/${boardId}/share`).then(
+      (r) => r.share,
+    ),
+
+  createShare: (boardId: string, expiresInDays: number | null) =>
+    request<{ share: BoardShare & { url: string } }>(`/api/boards/${boardId}/share`, {
+      method: 'POST',
+      body: JSON.stringify({ expiresInDays }),
+    }).then((r) => r.share),
+
+  revokeShare: (boardId: string) =>
+    request<{ ok: true }>(`/api/boards/${boardId}/share`, { method: 'DELETE' }),
 
   getActivity: (boardId: string) =>
     request<{ activity: ActivityEvent[] }>(`/api/boards/${boardId}/activity`).then(
@@ -229,4 +387,70 @@ export const api = {
       `/api/boards/${boardId}/cards${suffix ? `?${suffix}` : ''}`,
     );
   },
+
+  /* ------------------------------ global search ----------------------------- */
+
+  search: (q: string, limit = 20) =>
+    request<{ results: GlobalSearchResult[] }>(
+      `/api/search?q=${encodeURIComponent(q)}&limit=${limit}`,
+    ).then((r) => r.results),
+
+  /* --------------------------------- admin --------------------------------- */
+
+  adminStats: () => request<{ stats: AdminStats }>('/api/admin/stats').then((r) => r.stats),
+
+  adminUsers: (params: {
+    q?: string;
+    sort?: string;
+    page?: number;
+    pageSize?: number;
+    active?: 'true' | 'false';
+  }) => {
+    const search = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== '') search.set(key, String(value));
+    }
+    const suffix = search.toString();
+    return request<{ users: DirectoryUser[]; total: number; page: number; pageSize: number }>(
+      `/api/admin/users${suffix ? `?${suffix}` : ''}`,
+    );
+  },
+
+  adminCreateUser: (input: { username: string; displayName: string; email?: string; password?: string }) =>
+    request<{ user: User; tempPassword: string }>('/api/admin/users', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  adminUpdateUser: (
+    userId: string,
+    input: { displayName?: string; email?: string | null; isActive?: boolean },
+  ) =>
+    request<{ user: User }>(`/api/admin/users/${userId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    }).then((r) => r.user),
+
+  adminResetPassword: (userId: string) =>
+    request<{ user: User; tempPassword: string }>(`/api/admin/users/${userId}/reset-password`, {
+      method: 'POST',
+    }),
+
+  adminDeleteUser: (
+    userId: string,
+    input: { action: 'transfer' | 'delete'; transferToUserId?: string },
+  ) =>
+    request<{ ok: true }>(`/api/admin/users/${userId}`, {
+      method: 'DELETE',
+      body: JSON.stringify(input),
+    }),
+
+  adminSettings: () =>
+    request<{ signupMode: SignupMode; modes: SignupMode[] }>('/api/admin/settings'),
+
+  adminUpdateSettings: (signupMode: SignupMode) =>
+    request<{ signupMode: SignupMode }>('/api/admin/settings', {
+      method: 'PATCH',
+      body: JSON.stringify({ signupMode }),
+    }),
 };

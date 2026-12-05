@@ -13,7 +13,8 @@ import {
 } from '@pulseboard/shared';
 import { cards, comments, lists } from '../db/schema';
 import { logAndBroadcast } from '../lib/activity';
-import { getCardComments, requireBoardMembership } from '../lib/boards';
+import { getCardComments } from '../lib/boards';
+import { requireBoardAccess } from '../lib/permissions';
 import { loadSerializedCard, type CardRow } from '../lib/cards';
 import { badRequest, conflict, notFound } from '../lib/errors';
 import { authenticate } from '../lib/guard';
@@ -56,7 +57,7 @@ export function cardRoutes(app: FastifyInstance): void {
     const { listId } = req.params as { listId: string };
     const list = findList(app, listId);
     if (!list) throw notFound('List not found');
-    requireBoardMembership(app.db, list.boardId, user.id);
+    requireBoardAccess(app.db, list.boardId, user, 'edit');
 
     const input = createCardInputSchema.parse(req.body);
     const now = new Date().toISOString();
@@ -98,7 +99,7 @@ export function cardRoutes(app: FastifyInstance): void {
   app.get('/api/cards/:cardId', async (req) => {
     const { cardId } = req.params as { cardId: string };
     const row = loadCard(app, cardId);
-    requireBoardMembership(app.db, row.boardId, req.user!.id);
+    requireBoardAccess(app.db, row.boardId, req.user!, 'view');
 
     const list = findList(app, row.listId);
     if (!list) throw notFound('List not found');
@@ -111,7 +112,7 @@ export function cardRoutes(app: FastifyInstance): void {
     const user = req.user!;
     const { cardId } = req.params as { cardId: string };
     const row = loadCard(app, cardId);
-    requireBoardMembership(app.db, row.boardId, user.id);
+    requireBoardAccess(app.db, row.boardId, user, 'edit');
 
     const input = updateCardInputSchema.parse(req.body);
     if (input.baseVersion !== row.version) {
@@ -161,7 +162,7 @@ export function cardRoutes(app: FastifyInstance): void {
     const user = req.user!;
     const { cardId } = req.params as { cardId: string };
     const row = loadCard(app, cardId);
-    requireBoardMembership(app.db, row.boardId, user.id);
+    requireBoardAccess(app.db, row.boardId, user, 'edit');
 
     const input = moveCardInputSchema.parse(req.body);
 
@@ -234,7 +235,7 @@ export function cardRoutes(app: FastifyInstance): void {
     const user = req.user!;
     const { cardId } = req.params as { cardId: string };
     const card = loadCard(app, cardId);
-    requireBoardMembership(app.db, card.boardId, user.id);
+    requireBoardAccess(app.db, card.boardId, user, 'edit');
 
     app.db.delete(cards).where(eq(cards.id, card.id)).run();
 
@@ -260,7 +261,7 @@ export function cardRoutes(app: FastifyInstance): void {
     const user = req.user!;
     const { cardId } = req.params as { cardId: string };
     const card = loadCard(app, cardId);
-    requireBoardMembership(app.db, card.boardId, user.id);
+    requireBoardAccess(app.db, card.boardId, user, 'comment');
 
     const input = createCommentInputSchema.parse(req.body);
     const commentId = randomUUID();
@@ -307,7 +308,7 @@ export function cardRoutes(app: FastifyInstance): void {
   app.get('/api/cards/:cardId/comments', async (req) => {
     const { cardId } = req.params as { cardId: string };
     const card = loadCard(app, cardId);
-    requireBoardMembership(app.db, card.boardId, req.user!.id);
+    requireBoardAccess(app.db, card.boardId, req.user!, 'view');
     return { comments: getCardComments(app.db, card.id) };
   });
 }

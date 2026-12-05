@@ -6,12 +6,17 @@ import { createDb, type DB } from './db/client';
 import { HttpError } from './lib/errors';
 import { RealtimeHub } from './realtime/hub';
 import { realtimeRoutes } from './realtime/ws';
+import { adminRoutes } from './routes/admin';
 import { authRoutes } from './routes/auth';
 import { boardRoutes } from './routes/boards';
 import { cardMetaRoutes } from './routes/cardMeta';
 import { cardRoutes } from './routes/cards';
 import { checklistRoutes } from './routes/checklists';
 import { listRoutes } from './routes/lists';
+import { profileRoutes } from './routes/profile';
+import { searchRoutes } from './routes/search';
+import { boardShareRoutes, publicBoardRoutes } from './routes/shares';
+import { invitePreviewRoutes, workspaceRoutes } from './routes/workspaces';
 import './types';
 
 export interface BuildAppOptions {
@@ -40,6 +45,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   });
 
   app.decorate('db', db);
+  app.decorate('sqlite', sqlite);
   app.decorate('hub', new RealtimeHub());
   app.decorate('sessionSecret', options.sessionSecret ?? process.env.SESSION_SECRET ?? DEFAULT_SECRET);
   app.decorateRequest('user', null);
@@ -87,7 +93,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 
   // Each registration below is an encapsulated plugin scope, so route-level
   // auth hooks only apply to the routes declared inside that scope.
+  await app.register(async (scope) => invitePreviewRoutes(scope));
+  await app.register(async (scope) => publicBoardRoutes(scope));
   await app.register(async (scope) => authRoutes(scope));
+  await app.register(async (scope) => workspaceRoutes(scope));
+  await app.register(async (scope) => boardShareRoutes(scope));
+  await app.register(async (scope) => profileRoutes(scope));
+  await app.register(async (scope) => searchRoutes(scope));
+  await app.register(async (scope) => adminRoutes(scope));
   await app.register(async (scope) => boardRoutes(scope));
   await app.register(async (scope) => listRoutes(scope));
   await app.register(async (scope) => cardRoutes(scope));

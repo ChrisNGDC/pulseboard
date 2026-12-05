@@ -70,6 +70,12 @@ export function resolveSession(
       id: users.id,
       username: users.username,
       displayName: users.displayName,
+      email: users.email,
+      role: users.role,
+      isActive: users.isActive,
+      mustChangePassword: users.mustChangePassword,
+      avatarColor: users.avatarColor,
+      lastSeenAt: users.lastSeenAt,
       createdAt: users.createdAt,
     })
     .from(sessions)
@@ -77,7 +83,11 @@ export function resolveSession(
     .where(and(eq(sessions.id, sha256Hex(token)), gt(sessions.expiresAt, now)))
     .get();
 
-  return row ?? null;
+  if (!row || !row.isActive) return null;
+  return {
+    ...row,
+    role: row.role === 'admin' ? 'admin' : 'user',
+  };
 }
 
 export function destroySession(db: DB, cookieValue: string | undefined, secret: string): void {

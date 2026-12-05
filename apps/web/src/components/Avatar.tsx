@@ -14,19 +14,22 @@ export function Avatar({
   name,
   seed,
   size = 'md',
+  color,
   className = '',
 }: {
   name: string;
   seed?: string;
   size?: AvatarSize;
+  color?: string | null;
   className?: string;
 }) {
   return (
     <span
       title={name}
-      className={`inline-flex shrink-0 select-none items-center justify-center rounded-full bg-gradient-to-br ${avatarGradient(
-        seed ?? name,
-      )} font-semibold text-white shadow-inner shadow-black/20 ring-2 ring-ink-900/70 ${SIZES[size]} ${className}`}
+      style={color ? { backgroundColor: color } : undefined}
+      className={`inline-flex shrink-0 select-none items-center justify-center rounded-full ${
+        color ? '' : `bg-gradient-to-br ${avatarGradient(seed ?? name)}`
+      } font-semibold text-white shadow-inner shadow-black/20 ring-2 ring-ink-900/70 ${SIZES[size]} ${className}`}
     >
       {initials(name)}
     </span>

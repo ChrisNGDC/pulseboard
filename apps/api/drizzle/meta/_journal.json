@@ -15,6 +15,13 @@
       "when": 1796415079966,
       "tag": "0001_flat_maggott",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1796483105940,
+      "tag": "0002_woozy_susan_delgado",
+      "breakpoints": true
     }
   ]
 }

@@ -21,6 +21,7 @@ import { CheckIcon, GripIcon, ListChecksIcon, PlusIcon, TrashIcon } from './icon
 
 interface ChecklistProps {
   items: ChecklistItem[];
+  readOnly?: boolean;
   onAdd: (title: string) => Promise<void>;
   onToggle: (itemId: string, done: boolean) => void;
   onRename: (itemId: string, title: string) => void;
@@ -30,17 +31,20 @@ interface ChecklistProps {
 
 function ChecklistRow({
   item,
+  readOnly = false,
   onToggle,
   onRename,
   onDelete,
 }: {
   item: ChecklistItem;
+  readOnly?: boolean;
   onToggle: (itemId: string, done: boolean) => void;
   onRename: (itemId: string, title: string) => void;
   onDelete: (itemId: string) => void;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: item.id,
+    disabled: readOnly,
   });
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(item.title);
@@ -60,33 +64,36 @@ function ChecklistRow({
         isDragging ? 'bg-white/[0.04] opacity-70' : 'hover:bg-white/[0.02]'
       }`}
     >
-      <button
-        type="button"
-        {...attributes}
-        {...listeners}
-        className="mt-1 cursor-grab touch-none rounded p-0.5 text-slate-700 opacity-0 transition hover:text-slate-400 group-hover/item:opacity-100 focus-visible:opacity-100 active:cursor-grabbing"
-        title="Drag to reorder"
-        aria-label={`Reorder ${item.title}`}
-      >
-        <GripIcon className="h-3 w-3" />
-      </button>
+      {readOnly ? null : (
+        <button
+          type="button"
+          {...attributes}
+          {...listeners}
+          className="mt-1 cursor-grab touch-none rounded p-0.5 text-slate-700 opacity-0 transition hover:text-slate-400 group-hover/item:opacity-100 focus-visible:opacity-100 active:cursor-grabbing"
+          title="Drag to reorder"
+          aria-label={`Reorder ${item.title}`}
+        >
+          <GripIcon className="h-3 w-3" />
+        </button>
+      )}
 
       <button
         type="button"
         role="checkbox"
         aria-checked={item.done}
         aria-label={item.done ? `Mark “${item.title}” not done` : `Mark “${item.title}” done`}
+        disabled={readOnly}
         onClick={() => onToggle(item.id, !item.done)}
         className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition ${
           item.done
             ? 'border-emerald-400/60 bg-emerald-400/20 text-emerald-300'
             : 'border-white/20 text-transparent hover:border-indigo-400/50'
-        }`}
+        } ${readOnly ? 'cursor-default' : ''}`}
       >
         <CheckIcon className="h-2.5 w-2.5" />
       </button>
 
-      {editing ? (
+      {editing && !readOnly ? (
         <input
           autoFocus
           value={draft}
@@ -106,6 +113,14 @@ function ChecklistRow({
           aria-label="Checklist item"
           className="min-w-0 flex-1 rounded border border-indigo-400/40 bg-ink-950/70 px-1.5 py-0.5 text-[12px] text-slate-200 outline-none"
         />
+      ) : readOnly ? (
+        <span
+          className={`min-w-0 flex-1 break-words px-0.5 text-left text-[12px] leading-relaxed ${
+            item.done ? 'text-slate-500 line-through' : 'text-slate-300'
+          }`}
+        >
+          {item.title}
+        </span>
       ) : (
         <button
           type="button"
@@ -122,19 +137,29 @@ function ChecklistRow({
         </button>
       )}
 
-      <button
-        type="button"
-        onClick={() => onDelete(item.id)}
-        className="mt-0.5 rounded p-0.5 text-slate-700 opacity-0 transition hover:bg-rose-400/10 hover:text-rose-300 group-hover/item:opacity-100 focus-visible:opacity-100"
-        aria-label={`Delete ${item.title}`}
-      >
-        <TrashIcon className="h-3 w-3" />
-      </button>
+      {readOnly ? null : (
+        <button
+          type="button"
+          onClick={() => onDelete(item.id)}
+          className="mt-0.5 rounded p-0.5 text-slate-700 opacity-0 transition hover:bg-rose-400/10 hover:text-rose-300 group-hover/item:opacity-100 focus-visible:opacity-100"
+          aria-label={`Delete ${item.title}`}
+        >
+          <TrashIcon className="h-3 w-3" />
+        </button>
+      )}
     </li>
   );
 }
 
-export function Checklist({ items, onAdd, onToggle, onRename, onDelete, onMove }: ChecklistProps) {
+export function Checklist({
+  items,
+  readOnly = false,
+  onAdd,
+  onToggle,
+  onRename,
+  onDelete,
+  onMove,
+}: ChecklistProps) {
   const [draft, setDraft] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -209,6 +234,7 @@ export function Checklist({ items, onAdd, onToggle, onRename, onDelete, onMove }
               <ChecklistRow
                 key={item.id}
                 item={item}
+                readOnly={readOnly}
                 onToggle={onToggle}
                 onRename={onRename}
                 onDelete={onDelete}
@@ -218,24 +244,26 @@ export function Checklist({ items, onAdd, onToggle, onRename, onDelete, onMove }
         </SortableContext>
       </DndContext>
 
-      <form onSubmit={submit} className="mt-2 flex items-center gap-1.5">
-        <input
-          value={draft}
-          onChange={(event) => setDraft(event.target.value)}
-          maxLength={200}
-          placeholder="Add a subtask…"
-          aria-label="New checklist item"
-          className="field h-8 flex-1 px-2.5 py-1 text-[12px]"
-        />
-        <button
-          type="submit"
-          className="btn-ghost h-8 px-2.5 text-[11.5px]"
-          disabled={submitting || !draft.trim()}
-        >
-          <PlusIcon className="h-3.5 w-3.5" />
-          Add
-        </button>
-      </form>
+      {readOnly ? null : (
+        <form onSubmit={submit} className="mt-2 flex items-center gap-1.5">
+          <input
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            maxLength={200}
+            placeholder="Add a subtask…"
+            aria-label="New checklist item"
+            className="field h-8 flex-1 px-2.5 py-1 text-[12px]"
+          />
+          <button
+            type="submit"
+            className="btn-ghost h-8 px-2.5 text-[11.5px]"
+            disabled={submitting || !draft.trim()}
+          >
+            <PlusIcon className="h-3.5 w-3.5" />
+            Add
+          </button>
+        </form>
+      )}
     </div>
   );
 }

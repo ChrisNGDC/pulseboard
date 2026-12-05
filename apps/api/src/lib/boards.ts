@@ -1,4 +1,4 @@
-import { and, asc, eq } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import type {
   Board,
   BoardDetail,
@@ -6,46 +6,90 @@ import type {
   BoardMember,
   Card,
   Comment,
+  WorkspaceRole,
+  WorkspaceSummary,
 } from '@pulseboard/shared';
 import type { DB } from '../db/client';
-import { boardMembers, boards, cards, comments, lists, users } from '../db/schema';
+import {
+  boardMembers,
+  boards,
+  cards,
+  comments,
+  lists,
+  users,
+  workspaceMembers,
+} from '../db/schema';
 import { getBoardLabels, serializeBoardCards } from './cards';
-import { forbidden, notFound } from './errors';
+import {
+  isFavorite,
+  resolveBoardAccess,
+  type AccessUser,
+  type BoardAccess,
+  type BoardRow,
+  type WorkspaceRow,
+} from './permissions';
 
-export function getBoardForUser(db: DB, boardId: string, userId: string): Board | null {
-  const board = db
-    .select({
-      id: boards.id,
-      name: boards.name,
-      ownerId: boards.ownerId,
-      createdAt: boards.createdAt,
-      updatedAt: boards.updatedAt,
-    })
-    .from(boards)
-    .innerJoin(
-      boardMembers,
-      and(eq(boardMembers.boardId, boards.id), eq(boardMembers.userId, userId)),
-    )
-    .where(eq(boards.id, boardId))
-    .get();
-  return board ?? null;
+export function workspaceSummary(workspace: WorkspaceRow): WorkspaceSummary {
+  return {
+    id: workspace.id,
+    name: workspace.name,
+    icon: workspace.icon,
+    color: workspace.color,
+  };
 }
 
-export function requireBoardMembership(db: DB, boardId: string, userId: string): Board {
-  const board = db.select().from(boards).where(eq(boards.id, boardId)).get();
-  if (!board) throw notFound('Board not found');
-  const member = db
-    .select()
-    .from(boardMembers)
-    .where(and(eq(boardMembers.boardId, boardId), eq(boardMembers.userId, userId)))
-    .get();
-  if (!member) throw forbidden();
-  return board;
+export function enrichBoard(
+  db: DB,
+  board: BoardRow,
+  workspace: WorkspaceRow,
+  access: Pick<BoardAccess, 'role' | 'canManageBoard'> | null,
+  userId: string,
+): Board {
+  return {
+    id: board.id,
+    name: board.name,
+    ownerId: board.ownerId,
+    workspaceId: board.workspaceId,
+    visibility: board.visibility === 'private' ? 'private' : 'workspace',
+    rank: board.rank,
+    archivedAt: board.archivedAt,
+    createdAt: board.createdAt,
+    updatedAt: board.updatedAt,
+    workspace: workspaceSummary(workspace),
+    favorite: isFavorite(db, board.id, userId),
+    role: access?.role ?? null,
+    canManage: access?.canManageBoard ?? false,
+    scope: board.ownerId === userId ? 'own' : 'shared',
+  };
 }
 
-export function getBoardDetail(db: DB, boardId: string): BoardDetail {
-  const board = db.select().from(boards).where(eq(boards.id, boardId)).get();
-  if (!board) throw notFound('Board not found');
+/** Every board the caller can currently open, enriched for the home screen. */
+export function listAccessibleBoards(db: DB, user: AccessUser): Board[] {
+  const rows = db.select().from(boards).all();
+  const out: Board[] = [];
+  for (const board of rows) {
+    if (board.archivedAt) continue;
+    const access = resolveBoardAccess(db, board, user);
+    if (!access) continue;
+    if (access.workspace.archivedAt) continue;
+    out.push(enrichBoard(db, board, access.workspace, access, user.id));
+  }
+  return out.sort((a, b) => {
+    if (Boolean(a.favorite) !== Boolean(b.favorite)) return a.favorite ? -1 : 1;
+    const workspaceA = a.workspace?.name ?? '';
+    const workspaceB = b.workspace?.name ?? '';
+    if (workspaceA !== workspaceB) return workspaceA.localeCompare(workspaceB);
+    return a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0;
+  });
+}
+
+export function getBoardDetail(
+  db: DB,
+  boardId: string,
+  access: BoardAccess,
+  userId: string,
+): BoardDetail {
+  const board = access.board;
 
   const listRows = db
     .select()
@@ -61,13 +105,41 @@ export function getBoardDetail(db: DB, boardId: string): BoardDetail {
     .orderBy(asc(cards.rank))
     .all();
 
-  const memberRows: BoardMember[] = db
-    .select({ id: users.id, username: users.username, displayName: users.displayName })
+  const memberMap = new Map<string, BoardMember>();
+
+  const workspaceMemberRows = db
+    .select({
+      id: users.id,
+      username: users.username,
+      displayName: users.displayName,
+      role: workspaceMembers.role,
+      avatarColor: users.avatarColor,
+    })
+    .from(workspaceMembers)
+    .innerJoin(users, eq(users.id, workspaceMembers.userId))
+    .where(eq(workspaceMembers.workspaceId, board.workspaceId))
+    .orderBy(asc(users.displayName))
+    .all();
+  for (const row of workspaceMemberRows) {
+    memberMap.set(row.id, { ...row, role: row.role as WorkspaceRole });
+  }
+
+  // Legacy direct grants remain visible so assignee pickers keep working.
+  const directRows = db
+    .select({
+      id: users.id,
+      username: users.username,
+      displayName: users.displayName,
+      avatarColor: users.avatarColor,
+    })
     .from(boardMembers)
     .innerJoin(users, eq(users.id, boardMembers.userId))
     .where(eq(boardMembers.boardId, boardId))
     .orderBy(asc(users.displayName))
     .all();
+  for (const row of directRows) {
+    if (!memberMap.has(row.id)) memberMap.set(row.id, { ...row, role: null });
+  }
 
   const byList = new Map<string, Card[]>();
   for (const card of serializeBoardCards(db, boardId, cardRows)) {
@@ -81,7 +153,20 @@ export function getBoardDetail(db: DB, boardId: string): BoardDetail {
     cards: byList.get(list.id) ?? [],
   }));
 
-  return { board, lists: boardLists, members: memberRows, labels: getBoardLabels(db, boardId) };
+  return {
+    board: enrichBoard(db, board, access.workspace, access, userId),
+    lists: boardLists,
+    members: Array.from(memberMap.values()).sort((a, b) =>
+      a.displayName.localeCompare(b.displayName),
+    ),
+    labels: getBoardLabels(db, boardId),
+    workspace: workspaceSummary(access.workspace),
+    role: access.role,
+    canEdit: access.canEdit,
+    canComment: access.canComment,
+    canManage: access.canManageBoard,
+    favorite: isFavorite(db, boardId, userId),
+  };
 }
 
 export function getCardComments(db: DB, cardId: string): Comment[] {
@@ -101,3 +186,8 @@ export function getCardComments(db: DB, cardId: string): Comment[] {
     .orderBy(asc(comments.createdAt))
     .all();
 }
+
+export function findBoardRow(db: DB, boardId: string): BoardRow | undefined {
+  return db.select().from(boards).where(eq(boards.id, boardId)).get();
+}
+

@@ -22,6 +22,7 @@ interface ColumnProps {
   editingByCard?: Record<string, string[]>;
   dragDisabled?: boolean;
   filtered?: boolean;
+  readOnly?: boolean;
   onOpenCard: (cardId: string) => void;
   onCreateCard: (listId: string, title: string) => Promise<void>;
   onRenameList: (listId: string, title: string) => Promise<void>;
@@ -35,6 +36,7 @@ export function Column({
   editingByCard = {},
   dragDisabled = false,
   filtered = false,
+  readOnly = false,
   onOpenCard,
   onCreateCard,
   onRenameList,
@@ -48,7 +50,11 @@ export function Column({
     transform,
     transition,
     isDragging,
-  } = useSortable({ id: `list:${list.id}`, data: { type: 'list', listId: list.id } });
+  } = useSortable({
+    id: `list:${list.id}`,
+    data: { type: 'list', listId: list.id },
+    disabled: readOnly,
+  });
 
   const { setNodeRef: setDropRef, isOver } = useDroppable({
     id: `col:${list.id}`,
@@ -123,20 +129,22 @@ export function Column({
     >
       <header className="flex items-start justify-between gap-2 px-3 pb-2.5 pt-3">
         <div className="flex min-w-0 items-start gap-1.5">
-          <button
-            type="button"
-            ref={setActivatorNodeRef}
-            {...attributes}
-            {...listeners}
-            className="btn-icon -ml-1 mt-0.5 h-6 w-6 shrink-0 cursor-grab touch-none active:cursor-grabbing"
-            title="Drag list"
-            aria-label={`Move list ${list.title}`}
-          >
-            <GripIcon className="h-3.5 w-3.5" />
-          </button>
+          {readOnly ? null : (
+            <button
+              type="button"
+              ref={setActivatorNodeRef}
+              {...attributes}
+              {...listeners}
+              className="btn-icon -ml-1 mt-0.5 h-6 w-6 shrink-0 cursor-grab touch-none active:cursor-grabbing"
+              title="Drag list"
+              aria-label={`Move list ${list.title}`}
+            >
+              <GripIcon className="h-3.5 w-3.5" />
+            </button>
+          )}
 
           <div className="min-w-0">
-            {editing ? (
+            {editing && !readOnly ? (
               <input
                 autoFocus
                 value={titleDraft}
@@ -147,6 +155,16 @@ export function Column({
                 maxLength={80}
                 className="w-full rounded-md border border-indigo-400/40 bg-ink-950/80 px-2 py-1 text-sm font-semibold text-white outline-none ring-2 ring-indigo-500/20"
               />
+            ) : readOnly ? (
+              <div className="flex items-center gap-2 px-1 py-1 text-left">
+                <span className={`h-1.5 w-1.5 rounded-full bg-gradient-to-r ${accent}`} />
+                <span className="truncate text-[13px] font-semibold tracking-wide text-slate-100">
+                  {list.title}
+                </span>
+                <span className="rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-slate-400">
+                  {list.cards.length}
+                </span>
+              </div>
             ) : (
               <button
                 type="button"
@@ -168,7 +186,9 @@ export function Column({
 
         <button
           type="button"
-          className="btn-icon -mr-1 h-6 w-6 opacity-0 transition hover:text-rose-300 group-hover/col:opacity-100 focus-visible:opacity-100"
+          className={`btn-icon -mr-1 h-6 w-6 opacity-0 transition hover:text-rose-300 group-hover/col:opacity-100 focus-visible:opacity-100 ${
+            readOnly ? 'hidden' : ''
+          }`}
           title="Delete list"
           onClick={() => onRequestDeleteList(list)}
         >
@@ -187,7 +207,7 @@ export function Column({
               card={card}
               creatorName={creatorName(card.createdBy)}
               editingNames={editingByCard[card.id]}
-              dragDisabled={dragDisabled}
+              dragDisabled={dragDisabled || readOnly}
               onOpen={onOpenCard}
             />
           ))}
@@ -195,12 +215,13 @@ export function Column({
 
         {list.cards.length === 0 ? (
           <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-white/10 px-3 py-6 text-center text-[11px] leading-relaxed text-slate-600">
-            {filtered ? 'No cards in this list match the filters.' : 'Drop a card here, or add one below.'}
+            {filtered ? 'No cards in this list match the filters.' : readOnly ? 'No cards here yet.' : 'Drop a card here, or add one below.'}
           </div>
         ) : null}
       </div>
 
-      <div className="border-t border-white/[0.06] p-2">
+      {readOnly ? null : (
+        <div className="border-t border-white/[0.06] p-2">
         {composerOpen ? (
           <form onSubmit={submitCard} className="space-y-2">
             <textarea
@@ -250,6 +271,7 @@ export function Column({
           </button>
         )}
       </div>
+      )}
     </article>
   );
 }

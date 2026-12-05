@@ -44,19 +44,96 @@ export async function registerUser(
   };
 }
 
+export interface TestAccount extends TestUser {
+  user: TestUser['user'] & {
+    email: string | null;
+    role: 'admin' | 'user';
+    mustChangePassword: boolean;
+  };
+}
+
+/** Registration with the Phase 3 fields (email + optional invite token). */
+export async function registerAccount(
+  app: FastifyInstance,
+  input: {
+    username: string;
+    displayName?: string;
+    password?: string;
+    email?: string;
+    inviteToken?: string;
+  },
+): Promise<TestAccount> {
+  const res = await app.inject({
+    method: 'POST',
+    url: '/api/auth/register',
+    payload: {
+      username: input.username,
+      displayName: input.displayName ?? input.username,
+      password: input.password ?? 'password123',
+      ...(input.email ? { email: input.email } : {}),
+      ...(input.inviteToken ? { inviteToken: input.inviteToken } : {}),
+    },
+  });
+  if (res.statusCode !== 201) {
+    throw new Error(`Registration failed (${res.statusCode}): ${res.body}`);
+  }
+  return { user: res.json().user, cookie: extractCookie(res) };
+}
+
 export async function createBoard(
   app: FastifyInstance,
   cookie: string,
   name = 'Test Board',
 ): Promise<{ id: string; name: string }> {
+  return createBoardIn(app, cookie, { name });
+}
+
+export async function createBoardIn(
+  app: FastifyInstance,
+  cookie: string,
+  input: { name: string; workspaceId?: string; visibility?: 'workspace' | 'private' },
+): Promise<{ id: string; name: string; workspaceId: string; visibility: string }> {
   const res = await app.inject({
     method: 'POST',
     url: '/api/boards',
     headers: { cookie },
-    payload: { name },
+    payload: input,
   });
   if (res.statusCode !== 201) throw new Error(`Board create failed: ${res.body}`);
   return res.json().board;
+}
+
+export async function createWorkspace(
+  app: FastifyInstance,
+  cookie: string,
+  name = 'Team',
+): Promise<{ id: string; name: string }> {
+  const res = await app.inject({
+    method: 'POST',
+    url: '/api/workspaces',
+    headers: { cookie },
+    payload: { name },
+  });
+  if (res.statusCode !== 201) throw new Error(`Workspace create failed: ${res.body}`);
+  return res.json().workspace;
+}
+
+/** Invite an existing account by email; the API adds them immediately. */
+export async function addMemberByEmail(
+  app: FastifyInstance,
+  cookie: string,
+  workspaceId: string,
+  email: string,
+  role: 'admin' | 'editor' | 'commenter' | 'viewer',
+): Promise<void> {
+  const res = await app.inject({
+    method: 'POST',
+    url: `/api/workspaces/${workspaceId}/invites`,
+    headers: { cookie },
+    payload: { email, role },
+  });
+  if (res.statusCode !== 201) throw new Error(`Invite failed: ${res.body}`);
+  if (!res.json().addedExisting) throw new Error(`Expected ${email} to join immediately`);
 }
 
 export async function createList(
