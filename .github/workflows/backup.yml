@@ -1,0 +1,39 @@
+name: database-backup
+
+on:
+  schedule:
+    # Nightly at 03:17 UTC; adjust to taste.
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client
+
+      - name: Dump database
+        env:
+          DIRECT_DATABASE_URL: ${{ secrets.DIRECT_DATABASE_URL }}
+        run: |
+          if [ -z "$DIRECT_DATABASE_URL" ]; then
+            echo "::error::Add the DIRECT_DATABASE_URL repository secret (non-pooled Neon URL)."
+            exit 1
+          fi
+          mkdir -p backups
+          stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+          pg_dump --format=custom --no-owner --no-privileges \
+            --file "backups/pulseboard-${stamp}.dump" "$DIRECT_DATABASE_URL"
+          ls -lh backups
+
+      - name: Upload dump artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulseboard-dump
+          path: backups/*.dump
+          retention-days: 14
+          if-no-files-found: error
