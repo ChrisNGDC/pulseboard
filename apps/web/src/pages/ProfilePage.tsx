@@ -7,16 +7,7 @@ import { AppHeader } from '../components/AppHeader';
 import { Avatar } from '../components/Avatar';
 import { ShieldIcon } from '../components/icons';
 import { shortDate } from '../lib/format';
-
-const AVATAR_COLORS = [
-  '#6366f1',
-  '#8b5cf6',
-  '#06b6d4',
-  '#10b981',
-  '#f59e0b',
-  '#f43f5e',
-  '#64748b',
-];
+import { PROFILE_AVATAR_COLORS } from '../lib/avatarPalette';
 
 export default function ProfilePage() {
   const { user, updateUser } = useAuth();
@@ -158,7 +149,7 @@ export default function ProfilePage() {
                   >
                     Gradient
                   </button>
-                  {AVATAR_COLORS.map((color) => (
+                  {PROFILE_AVATAR_COLORS.map((color) => (
                     <button
                       key={color}
                       type="button"
