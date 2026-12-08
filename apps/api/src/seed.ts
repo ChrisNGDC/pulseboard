@@ -1,6 +1,5 @@
-import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { createDb } from './db/client';
+import { closeDb, createDb } from './db/client';
 import {
   activity,
   boardMembers,
@@ -37,7 +36,8 @@ import { setSignupMode } from './lib/settings';
  * Re-running is safe; pass RESET=1 to wipe and rebuild the demo data.
  */
 
-const DB_PATH = process.env.DB_PATH ?? path.resolve(process.cwd(), 'data/pulseboard.db');
+const DATABASE_URL =
+  process.env.DATABASE_URL ?? 'postgres://postgres@127.0.0.1:55432/pulseboard_dev';
 const PASSWORD = 'password123';
 
 const ADMIN = {
@@ -235,15 +235,24 @@ const SEED_COMMENTS = [
 ];
 
 async function main() {
-  const { db, sqlite } = createDb(DB_PATH);
+  if (process.env.NODE_ENV === 'production' && process.env.ALLOW_PROD_SEED !== 'true') {
+    console.error(
+      'Refusing to seed a production database. Set ALLOW_PROD_SEED=true if you really want demo data.',
+    );
+    process.exitCode = 1;
+    return;
+  }
+
+  const handle = createDb(DATABASE_URL, { applicationName: 'pulseboard-seed' });
+  const { db } = handle;
 
   if (process.env.RESET === '1') {
     for (const id of [BOARD_ID, PRIVATE_BOARD_ID, BEN_BOARD_ID]) {
-      db.delete(boards).where(eq(boards.id, id)).run();
+      await db.delete(boards).where(eq(boards.id, id));
     }
-    db.delete(workspaces).where(eq(workspaces.id, TEAM_WORKSPACE_ID)).run();
+    await db.delete(workspaces).where(eq(workspaces.id, TEAM_WORKSPACE_ID));
     for (const person of PEOPLE) {
-      db.delete(users).where(eq(users.id, person.id)).run();
+      await db.delete(users).where(eq(users.id, person.id));
     }
     console.log('Removed existing demo data (RESET=1).');
   }
@@ -256,7 +265,7 @@ async function main() {
 
   for (const person of PEOPLE) {
     const createdAt = at(60 * 24 * 30);
-    db.insert(users)
+    await db.insert(users)
       .values({
         id: person.id,
         username: person.username,
@@ -283,23 +292,31 @@ async function main() {
           avatarColor: person.avatarColor,
         },
       })
-      .run();
-    createPersonalWorkspace(db, { id: person.id, displayName: person.displayName, createdAt });
+      ;
+    await createPersonalWorkspace(db, {
+      id: person.id,
+      displayName: person.displayName,
+      createdAt,
+    });
   }
 
-  setSignupMode(db, 'open');
+  await setSignupMode(db, 'open');
 
-  const existing = db.select().from(boards).where(eq(boards.id, BOARD_ID)).get();
+  const [existing] = await db
+    .select()
+    .from(boards)
+    .where(eq(boards.id, BOARD_ID))
+    .limit(1);
   if (existing) {
     console.log(`Demo board already exists (${BOARD_ID}) — nothing to do.`);
     console.log(`Sign in as admin, ana or ben with password "${PASSWORD}".`);
-    sqlite.close();
+    await closeDb(handle);
     return;
   }
 
   /* ------------------------------ team workspace ----------------------------- */
 
-  db.insert(workspaces)
+  await db.insert(workspaces)
     .values({
       id: TEAM_WORKSPACE_ID,
       name: 'Acme Product',
@@ -313,13 +330,13 @@ async function main() {
       updatedAt: at(30),
     })
     .onConflictDoNothing()
-    .run();
+    ;
 
   for (const membership of [
     { userId: ANA.id, role: 'owner' },
     { userId: BEN.id, role: 'editor' },
   ]) {
-    db.insert(workspaceMembers)
+    await db.insert(workspaceMembers)
       .values({
         workspaceId: TEAM_WORKSPACE_ID,
         userId: membership.userId,
@@ -327,12 +344,12 @@ async function main() {
         joinedAt: at(60 * 24 * 20),
       })
       .onConflictDoNothing()
-      .run();
+      ;
   }
 
   /* --------------------------------- boards --------------------------------- */
 
-  db.insert(boards)
+  await db.insert(boards)
     .values({
       id: BOARD_ID,
       name: 'Pulseboard Demo',
@@ -344,9 +361,9 @@ async function main() {
       createdAt: at(60 * 24 * 6),
       updatedAt: at(12),
     })
-    .run();
+    ;
 
-  db.insert(boards)
+  await db.insert(boards)
     .values({
       id: PRIVATE_BOARD_ID,
       name: 'Hiring plan (private)',
@@ -358,9 +375,9 @@ async function main() {
       createdAt: at(60 * 24 * 4),
       updatedAt: at(60),
     })
-    .run();
+    ;
 
-  db.insert(boards)
+  await db.insert(boards)
     .values({
       id: BEN_BOARD_ID,
       name: 'Ben’s ideas',
@@ -372,7 +389,7 @@ async function main() {
       createdAt: at(60 * 24 * 3),
       updatedAt: at(120),
     })
-    .run();
+    ;
 
   for (const [boardId, userIds] of [
     [BOARD_ID, [ANA.id, BEN.id]],
@@ -380,10 +397,10 @@ async function main() {
     [BEN_BOARD_ID, [BEN.id]],
   ] as const) {
     for (const userId of userIds) {
-      db.insert(boardMembers)
+      await db.insert(boardMembers)
         .values({ boardId, userId, addedAt: at(60 * 24 * 6) })
         .onConflictDoNothing()
-        .run();
+        ;
     }
   }
 
@@ -395,7 +412,7 @@ async function main() {
     const rank = rankForAppend(lastListRank);
     lastListRank = rank;
     listRanks.set(list.id, rank);
-    db.insert(lists)
+    await db.insert(lists)
       .values({
         id: list.id,
         boardId: BOARD_ID,
@@ -404,7 +421,7 @@ async function main() {
         createdAt: at(60 * 24 * 6),
         updatedAt: at(60 * 24 * 6),
       })
-      .run();
+      ;
   }
 
   const cardRanks = new Map<string, string | null>();
@@ -412,7 +429,7 @@ async function main() {
     const last = cardRanks.get(seed.list) ?? null;
     const rank = rankForAppend(last);
     cardRanks.set(seed.list, rank);
-    db.insert(cards)
+    await db.insert(cards)
       .values({
         id: seed.id,
         boardId: BOARD_ID,
@@ -427,11 +444,11 @@ async function main() {
         updatedAt: at(90),
         createdBy: seed.createdBy,
       })
-      .run();
+      ;
   }
 
   for (const label of SEED_LABELS) {
-    db.insert(labels)
+    await db.insert(labels)
       .values({
         id: label.id,
         boardId: BOARD_ID,
@@ -439,26 +456,26 @@ async function main() {
         color: label.color,
         createdAt: at(60 * 24 * 5),
       })
-      .run();
+      ;
   }
 
   for (const seed of SEED_CARDS) {
     for (const userId of seed.assignees ?? []) {
-      db.insert(cardAssignees)
+      await db.insert(cardAssignees)
         .values({ cardId: seed.id, userId, addedAt: at(60 * 24 * 4) })
-        .run();
+        ;
     }
     for (const labelId of seed.labels ?? []) {
-      db.insert(cardLabels)
+      await db.insert(cardLabels)
         .values({ cardId: seed.id, labelId, addedAt: at(60 * 24 * 4) })
-        .run();
+        ;
     }
 
     let lastChecklistRank: string | null = null;
     for (const [index, item] of (seed.checklist ?? []).entries()) {
       const rank = rankForAppend(lastChecklistRank);
       lastChecklistRank = rank;
-      db.insert(checklistItems)
+      await db.insert(checklistItems)
         .values({
           id: `${seed.id}_chk_${index + 1}`,
           cardId: seed.id,
@@ -468,12 +485,12 @@ async function main() {
           createdAt: at(60 * 24 * 4),
           updatedAt: at(60 * 24 * 4),
         })
-        .run();
+        ;
     }
   }
 
   for (const seed of SEED_COMMENTS) {
-    db.insert(comments)
+    await db.insert(comments)
       .values({
         id: seed.id,
         cardId: seed.cardId,
@@ -482,12 +499,12 @@ async function main() {
         body: seed.body,
         createdAt: at(45),
       })
-      .run();
+      ;
   }
 
   /* ----------------------------- private + personal ----------------------------- */
 
-  db.insert(lists)
+  await db.insert(lists)
     .values({
       id: 'lst_hiring',
       boardId: PRIVATE_BOARD_ID,
@@ -496,8 +513,8 @@ async function main() {
       createdAt: at(60 * 24 * 4),
       updatedAt: at(60 * 24 * 4),
     })
-    .run();
-  db.insert(cards)
+    ;
+  await db.insert(cards)
     .values({
       id: 'crd_private_note',
       boardId: PRIVATE_BOARD_ID,
@@ -512,9 +529,9 @@ async function main() {
       updatedAt: at(60),
       createdBy: ANA.id,
     })
-    .run();
+    ;
 
-  db.insert(lists)
+  await db.insert(lists)
     .values({
       id: 'lst_ben_ideas',
       boardId: BEN_BOARD_ID,
@@ -523,8 +540,8 @@ async function main() {
       createdAt: at(60 * 24 * 3),
       updatedAt: at(60 * 24 * 3),
     })
-    .run();
-  db.insert(cards)
+    ;
+  await db.insert(cards)
     .values({
       id: 'crd_ben_idea',
       boardId: BEN_BOARD_ID,
@@ -539,7 +556,7 @@ async function main() {
       updatedAt: at(120),
       createdBy: BEN.id,
     })
-    .run();
+    ;
 
   /* -------------------------------- favourites -------------------------------- */
 
@@ -548,15 +565,15 @@ async function main() {
     [ANA.id, PRIVATE_BOARD_ID],
     [BEN.id, BOARD_ID],
   ] as const) {
-    db.insert(favorites)
+    await db.insert(favorites)
       .values({ userId, boardId, createdAt: at(60) })
       .onConflictDoNothing()
-      .run();
+      ;
   }
 
   /* ------------------------------ invites + share ------------------------------ */
 
-  db.insert(invites)
+  await db.insert(invites)
     .values({
       id: 'inv_link_demo',
       workspaceId: TEAM_WORKSPACE_ID,
@@ -571,9 +588,9 @@ async function main() {
       createdAt: at(60 * 24),
     })
     .onConflictDoNothing()
-    .run();
+    ;
 
-  db.insert(invites)
+  await db.insert(invites)
     .values({
       id: 'inv_email_demo',
       workspaceId: TEAM_WORKSPACE_ID,
@@ -588,9 +605,9 @@ async function main() {
       createdAt: at(60 * 12),
     })
     .onConflictDoNothing()
-    .run();
+    ;
 
-  db.insert(boardShares)
+  await db.insert(boardShares)
     .values({
       boardId: BOARD_ID,
       token: PUBLIC_TOKEN,
@@ -600,7 +617,7 @@ async function main() {
       createdAt: at(60 * 2),
     })
     .onConflictDoNothing()
-    .run();
+    ;
 
   /* --------------------------------- activity --------------------------------- */
 
@@ -670,7 +687,7 @@ async function main() {
   ];
 
   for (const event of events) {
-    db.insert(activity)
+    await db.insert(activity)
       .values({
         boardId: BOARD_ID,
         actorId: event.actorId,
@@ -678,10 +695,10 @@ async function main() {
         data: JSON.stringify(event.data),
         createdAt: at(event.minutesAgo),
       })
-      .run();
+      ;
   }
 
-  sqlite.close();
+  await closeDb(handle);
 
   console.log('Seeded the Pulseboard multi-tenant demo:');
   console.log(`  accounts: admin (global admin), ana (workspace owner), ben (editor) — password "${PASSWORD}"`);
@@ -691,7 +708,7 @@ async function main() {
   console.log(`  pending invite: newhire@example.com (commenter)`);
   console.log(`  public link:  /share/${PUBLIC_TOKEN}  → Pulseboard Demo`);
   console.log(`  favorites: ana → demo + private, ben → demo`);
-  console.log(`  db: ${DB_PATH}`);
+  console.log(`  db: ${DATABASE_URL}`);
   console.log('Re-running is safe; set RESET=1 to rebuild the demo data.');
 }
 

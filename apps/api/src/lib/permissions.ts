@@ -50,18 +50,18 @@ export interface AccessOptions {
 const EDIT_ROLES: readonly WorkspaceRole[] = ['owner', 'admin', 'editor'];
 const COMMENT_ROLES: readonly WorkspaceRole[] = ['owner', 'admin', 'editor', 'commenter'];
 
-export function getWorkspaceRole(
+export async function getWorkspaceRole(
   db: DB,
   workspaceId: string,
   userId: string,
-): WorkspaceRole | null {
-  const row = db
+): Promise<WorkspaceRole | null> {
+  const [row] = await db
     .select({ role: workspaceMembers.role })
     .from(workspaceMembers)
     .where(
       and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, userId)),
     )
-    .get();
+    .limit(1);
   return (row?.role as WorkspaceRole | undefined) ?? null;
 }
 
@@ -84,12 +84,12 @@ export function isBoardManager(
   return workspaceRole === 'owner' || workspaceRole === 'admin';
 }
 
-function isDirectBoardMember(db: DB, boardId: string, userId: string): boolean {
-  const row = db
+async function isDirectBoardMember(db: DB, boardId: string, userId: string): Promise<boolean> {
+  const [row] = await db
     .select({ userId: boardMembers.userId })
     .from(boardMembers)
     .where(and(eq(boardMembers.boardId, boardId), eq(boardMembers.userId, userId)))
-    .get();
+    .limit(1);
   return Boolean(row);
 }
 
@@ -113,20 +113,20 @@ function effectiveRole(
  * Pure access resolution for a loaded board. Returns `null` when the board is
  * invisible for privacy reasons (callers turn that into a 404).
  */
-export function resolveBoardAccess(
+export async function resolveBoardAccess(
   db: DB,
   board: BoardRow,
   user: AccessUser,
-): BoardAccess | null {
-  const workspace = db
+): Promise<BoardAccess | null> {
+  const [workspace] = await db
     .select()
     .from(workspaces)
     .where(eq(workspaces.id, board.workspaceId))
-    .get();
+    .limit(1);
   if (!workspace) return null;
 
-  const role = getWorkspaceRole(db, board.workspaceId, user.id);
-  const directMember = isDirectBoardMember(db, board.id, user.id);
+  const role = await getWorkspaceRole(db, board.workspaceId, user.id);
+  const directMember = await isDirectBoardMember(db, board.id, user.id);
   const workspaceManager = isWorkspaceManager(workspace, role, user);
 
   let canView: boolean;
@@ -170,8 +170,9 @@ export function resolveBoardAccess(
   };
 }
 
-export function loadBoard(db: DB, boardId: string): BoardRow | undefined {
-  return db.select().from(boards).where(eq(boards.id, boardId)).get();
+export async function loadBoard(db: DB, boardId: string): Promise<BoardRow | undefined> {
+  const [row] = await db.select().from(boards).where(eq(boards.id, boardId)).limit(1);
+  return row;
 }
 
 /**
@@ -182,17 +183,17 @@ export function loadBoard(db: DB, boardId: string): BoardRow | undefined {
  * - workspace board the caller cannot see → 403 (the board is known to exist)
  * - archived board/workspace → 404 unless explicitly allowed
  */
-export function requireBoardAccess(
+export async function requireBoardAccess(
   db: DB,
   boardId: string,
   user: AccessUser,
   level: AccessLevel = 'view',
   options: AccessOptions = {},
-): BoardAccess {
-  const board = loadBoard(db, boardId);
+): Promise<BoardAccess> {
+  const board = await loadBoard(db, boardId);
   if (!board) throw notFound('Board not found');
 
-  const access = resolveBoardAccess(db, board, user);
+  const access = await resolveBoardAccess(db, board, user);
 
   if (!access) {
     if (board.visibility === 'private') throw notFound('Board not found');
@@ -220,22 +221,22 @@ export function requireBoardAccess(
 }
 
 /** Board visibility check used by the realtime gateway and listings. */
-export function getBoardForUser(db: DB, boardId: string, user: AccessUser) {
-  const board = loadBoard(db, boardId);
+export async function getBoardForUser(db: DB, boardId: string, user: AccessUser) {
+  const board = await loadBoard(db, boardId);
   if (!board) return null;
   if (board.archivedAt) return null;
-  const access = resolveBoardAccess(db, board, user);
+  const access = await resolveBoardAccess(db, board, user);
   if (!access) return null;
   if (access.workspace.archivedAt) return null;
   return board;
 }
 
-export function isFavorite(db: DB, boardId: string, userId: string): boolean {
-  const row = db
+export async function isFavorite(db: DB, boardId: string, userId: string): Promise<boolean> {
+  const [row] = await db
     .select({ boardId: favorites.boardId })
     .from(favorites)
     .where(and(eq(favorites.boardId, boardId), eq(favorites.userId, userId)))
-    .get();
+    .limit(1);
   return Boolean(row);
 }
 
@@ -246,8 +247,12 @@ export function requireGlobalAdmin(user: AccessUser): void {
   }
 }
 
-export function userDisplayName(db: DB, userId: string): string {
-  const row = db.select({ displayName: users.displayName }).from(users).where(eq(users.id, userId)).get();
+export async function userDisplayName(db: DB, userId: string): Promise<string> {
+  const [row] = await db
+    .select({ displayName: users.displayName })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
   return row?.displayName ?? 'Unknown';
 }
 
@@ -266,6 +271,5 @@ export function workspaceMembershipRows(db: DB, workspaceId: string) {
     .from(workspaceMembers)
     .innerJoin(users, eq(users.id, workspaceMembers.userId))
     .where(eq(workspaceMembers.workspaceId, workspaceId))
-    .orderBy(users.displayName)
-    .all();
+    .orderBy(users.displayName);
 }

@@ -24,7 +24,7 @@ import {
   createPersonalWorkspace,
   generateTempPassword,
 } from '../lib/accounts';
-import { badRequest, notFound } from '../lib/errors';
+import { badRequest } from '../lib/errors';
 import { authenticate } from '../lib/guard';
 import { hashPassword } from '../lib/password';
 import { requireGlobalAdmin } from '../lib/permissions';
@@ -44,21 +44,22 @@ export function adminRoutes(app: FastifyInstance): void {
   });
 
   app.get('/api/admin/stats', async () => {
-    const userCount = app.db.select({ n: sql<number>`count(*)` }).from(users).get();
-    const activeUsers = app.db
+    const [userCount] = await app.db.select({ n: sql<number>`count(*)` }).from(users);
+    const [activeUsers] = await app.db
       .select({ n: sql<number>`count(*)` })
       .from(users)
-      .where(eq(users.isActive, true))
-      .get();
-    const workspaceCount = app.db.select({ n: sql<number>`count(*)` }).from(workspaces).get();
-    const boardCount = app.db.select({ n: sql<number>`count(*)` }).from(boards).get();
-    const cardCount = app.db.select({ n: sql<number>`count(*)` }).from(cards).get();
+      .where(eq(users.isActive, true));
+    const [workspaceCount] = await app.db.select({ n: sql<number>`count(*)` }).from(workspaces);
+    const [boardCount] = await app.db.select({ n: sql<number>`count(*)` }).from(boards);
+    const [cardCount] = await app.db.select({ n: sql<number>`count(*)` }).from(cards);
 
     let databaseBytes = 0;
     try {
-      const pageCount = app.sqlite.pragma('page_count', { simple: true }) as number;
-      const pageSize = app.sqlite.pragma('page_size', { simple: true }) as number;
-      databaseBytes = Number(pageCount) * Number(pageSize);
+      const result = await app.db.execute(
+        sql`SELECT pg_database_size(current_database()) AS bytes`,
+      );
+      const bytes = (result.rows[0] as { bytes?: string | number } | undefined)?.bytes;
+      databaseBytes = Number(bytes ?? 0);
     } catch {
       databaseBytes = 0;
     }
@@ -88,7 +89,7 @@ export function adminRoutes(app: FastifyInstance): void {
     const pageSize = Math.min(100, Math.max(1, Number.parseInt(query.pageSize ?? '20', 10) || 20));
     const sortKey = query.sort ?? 'created';
 
-    const rows = app.db.select().from(users).all();
+    const rows = await app.db.select().from(users);
     let filtered = rows;
     if (search) {
       filtered = rows.filter((row) =>
@@ -122,11 +123,10 @@ export function adminRoutes(app: FastifyInstance): void {
     const start = (page - 1) * pageSize;
     const pageRows = filtered.slice(start, start + pageSize);
 
-    const totals = app.db
+    const totals = await app.db
       .select({ userId: boardMembers.userId, n: sql<number>`count(*)` })
       .from(boardMembers)
-      .groupBy(boardMembers.userId)
-      .all();
+      .groupBy(boardMembers.userId);
     const boardTotals = new Map(totals.map((row) => [row.userId, Number(row.n)]));
 
     return {
@@ -143,11 +143,21 @@ export function adminRoutes(app: FastifyInstance): void {
     const username = input.username.toLowerCase();
     const email = input.email?.toLowerCase() ?? null;
 
-    if (app.db.select().from(users).where(eq(users.username, username)).get()) {
+    const [usernameTaken] = await app.db
+      .select()
+      .from(users)
+      .where(eq(users.username, username))
+      .limit(1);
+    if (usernameTaken) {
       throw badRequest('That username is already taken');
     }
-    if (email && app.db.select().from(users).where(eq(users.email, email)).get()) {
-      throw badRequest('That email is already registered');
+    if (email) {
+      const [emailTaken] = await app.db
+        .select()
+        .from(users)
+        .where(eq(users.email, email))
+        .limit(1);
+      if (emailTaken) throw badRequest('That email is already registered');
     }
 
     const tempPassword = input.password ?? generateTempPassword();
@@ -165,8 +175,12 @@ export function adminRoutes(app: FastifyInstance): void {
       lastSeenAt: null,
       createdAt: now,
     };
-    app.db.insert(users).values(row).run();
-    createPersonalWorkspace(app.db, { id: row.id, displayName: row.displayName, createdAt: now });
+    await app.db.insert(users).values(row);
+    await createPersonalWorkspace(app.db, {
+      id: row.id,
+      displayName: row.displayName,
+      createdAt: now,
+    });
 
     return reply.code(201).send({ user: publicUser(row), tempPassword });
   });
@@ -174,22 +188,22 @@ export function adminRoutes(app: FastifyInstance): void {
   app.patch('/api/admin/users/:userId', async (req) => {
     const actor = req.user!;
     const { userId } = req.params as { userId: string };
-    const target = activeUserOrThrow(app.db, userId);
+    const target = await activeUserOrThrow(app.db, userId);
     const input = adminUpdateUserInputSchema.parse(req.body);
 
     if (userId === actor.id && input.isActive === false) {
       throw badRequest('You cannot deactivate your own account');
     }
     if (input.email) {
-      const existing = app.db
+      const [existing] = await app.db
         .select()
         .from(users)
         .where(and(eq(users.email, input.email), ne(users.id, userId)))
-        .get();
+        .limit(1);
       if (existing) throw badRequest('That email is already registered');
     }
 
-    const updated = app.db
+    const [updated] = await app.db
       .update(users)
       .set({
         displayName: input.displayName ?? target.displayName,
@@ -197,11 +211,10 @@ export function adminRoutes(app: FastifyInstance): void {
         isActive: input.isActive !== undefined ? input.isActive : target.isActive,
       })
       .where(eq(users.id, userId))
-      .returning()
-      .get();
+      .returning();
 
     if (input.isActive === false) {
-      app.db.delete(sessions).where(eq(sessions.userId, userId)).run();
+      await app.db.delete(sessions).where(eq(sessions.userId, userId));
     }
 
     return { user: publicUser(updated) };
@@ -209,18 +222,17 @@ export function adminRoutes(app: FastifyInstance): void {
 
   app.post('/api/admin/users/:userId/reset-password', async (req) => {
     const { userId } = req.params as { userId: string };
-    const target = activeUserOrThrow(app.db, userId);
+    await activeUserOrThrow(app.db, userId);
     const tempPassword = generateTempPassword();
-    const updated = app.db
+    const [updated] = await app.db
       .update(users)
       .set({
         passwordHash: hashPassword(tempPassword),
         mustChangePassword: true,
       })
       .where(eq(users.id, userId))
-      .returning()
-      .get();
-    app.db.delete(sessions).where(eq(sessions.userId, userId)).run();
+      .returning();
+    await app.db.delete(sessions).where(eq(sessions.userId, userId));
 
     return { user: publicUser(updated), tempPassword };
   });
@@ -229,41 +241,44 @@ export function adminRoutes(app: FastifyInstance): void {
     const actor = req.user!;
     const { userId } = req.params as { userId: string };
     if (userId === actor.id) throw badRequest('You cannot delete your own account');
-    const target = activeUserOrThrow(app.db, userId);
+    const target = await activeUserOrThrow(app.db, userId);
     const input = adminDeleteUserInputSchema.parse(req.body ?? {});
 
     if (target.role === 'admin') {
-      const admins = app.db.select({ n: sql<number>`count(*)` }).from(users).where(eq(users.role, 'admin')).get();
+      const [admins] = await app.db
+        .select({ n: sql<number>`count(*)` })
+        .from(users)
+        .where(eq(users.role, 'admin'));
       if (Number(admins?.n ?? 0) <= 1) throw badRequest('Promote another admin first');
     }
 
     if (input.action === 'transfer') {
       if (!input.transferToUserId) throw badRequest('Choose who should receive the content');
       if (input.transferToUserId === userId) throw badRequest('Pick a different account');
-      const heir = activeUserOrThrow(app.db, input.transferToUserId);
+      const heir = await activeUserOrThrow(app.db, input.transferToUserId);
 
-      const ownedBoards = app.db.select({ id: boards.id }).from(boards).where(eq(boards.ownerId, userId)).all();
+      const ownedBoards = await app.db
+        .select({ id: boards.id })
+        .from(boards)
+        .where(eq(boards.ownerId, userId));
       for (const board of ownedBoards) {
-        app.db.update(boards).set({ ownerId: heir.id }).where(eq(boards.id, board.id)).run();
-        app.db
+        await app.db.update(boards).set({ ownerId: heir.id }).where(eq(boards.id, board.id));
+        await app.db
           .insert(boardMembers)
           .values({ boardId: board.id, userId: heir.id, addedAt: new Date().toISOString() })
-          .onConflictDoNothing()
-          .run();
+          .onConflictDoNothing();
       }
 
-      const ownedWorkspaces = app.db
+      const ownedWorkspaces = await app.db
         .select({ id: workspaces.id })
         .from(workspaces)
-        .where(eq(workspaces.ownerId, userId))
-        .all();
+        .where(eq(workspaces.ownerId, userId));
       for (const workspace of ownedWorkspaces) {
-        app.db
+        await app.db
           .update(workspaces)
           .set({ ownerId: heir.id, updatedAt: new Date().toISOString() })
-          .where(eq(workspaces.id, workspace.id))
-          .run();
-        app.db
+          .where(eq(workspaces.id, workspace.id));
+        await app.db
           .insert(workspaceMembers)
           .values({
             workspaceId: workspace.id,
@@ -274,38 +289,39 @@ export function adminRoutes(app: FastifyInstance): void {
           .onConflictDoUpdate({
             target: [workspaceMembers.workspaceId, workspaceMembers.userId],
             set: { role: 'owner' },
-          })
-          .run();
+          });
       }
     } else {
-      const ownedWorkspaceIds = app.db
+      const ownedWorkspaces = await app.db
         .select({ id: workspaces.id })
         .from(workspaces)
-        .where(eq(workspaces.ownerId, userId))
-        .all()
-        .map((row) => row.id);
-      // `boards.workspace_id` was added by an ALTER TABLE and has no cascading
-      // delete, so remove those boards before their workspaces.
+        .where(eq(workspaces.ownerId, userId));
+      const ownedWorkspaceIds = ownedWorkspaces.map((row) => row.id);
+      // `boards.workspace_id` cascades with the workspace, but delete the
+      // boards first so their cards/comments are removed in a fixed order.
       if (ownedWorkspaceIds.length > 0) {
-        app.db.delete(boards).where(inArray(boards.workspaceId, ownedWorkspaceIds)).run();
+        await app.db.delete(boards).where(inArray(boards.workspaceId, ownedWorkspaceIds));
       }
       for (const workspaceId of ownedWorkspaceIds) {
-        app.db.delete(workspaces).where(eq(workspaces.id, workspaceId)).run();
+        await app.db.delete(workspaces).where(eq(workspaces.id, workspaceId));
       }
-      app.db.delete(boards).where(eq(boards.ownerId, userId)).run();
+      await app.db.delete(boards).where(eq(boards.ownerId, userId));
     }
 
-    app.db.delete(users).where(eq(users.id, userId)).run();
+    await app.db.delete(users).where(eq(users.id, userId));
     return { ok: true };
   });
 
   app.get('/api/admin/settings', async () => {
-    return { signupMode: getSignupMode(app.db), modes: ['open', 'invite_only', 'closed'] };
+    return {
+      signupMode: await getSignupMode(app.db),
+      modes: ['open', 'invite_only', 'closed'],
+    };
   });
 
   app.patch('/api/admin/settings', async (req) => {
     const input = adminSettingsInputSchema.parse(req.body);
-    setSignupMode(app.db, input.signupMode as SignupMode);
+    await setSignupMode(app.db, input.signupMode as SignupMode);
     return { signupMode: input.signupMode };
   });
 }

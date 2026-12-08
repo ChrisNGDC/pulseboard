@@ -12,10 +12,10 @@ export interface LogActivityInput {
   createdAt?: string;
 }
 
-export function logActivity(db: DB, input: LogActivityInput): ActivityEvent {
+export async function logActivity(db: DB, input: LogActivityInput): Promise<ActivityEvent> {
   const createdAt = input.createdAt ?? new Date().toISOString();
   const data = input.data ?? {};
-  const row = db
+  const [row] = await db
     .insert(activity)
     .values({
       boardId: input.boardId,
@@ -24,11 +24,10 @@ export function logActivity(db: DB, input: LogActivityInput): ActivityEvent {
       data: JSON.stringify(data),
       createdAt,
     })
-    .returning({ id: activity.id })
-    .get();
+    .returning({ id: activity.id });
 
   return {
-    id: row.id,
+    id: row!.id,
     boardId: input.boardId,
     type: input.type,
     actorId: input.actor.id,
@@ -39,8 +38,11 @@ export function logActivity(db: DB, input: LogActivityInput): ActivityEvent {
 }
 
 /** Persist an activity row and push it to everyone currently viewing the board. */
-export function logAndBroadcast(app: FastifyInstance, input: LogActivityInput): ActivityEvent {
-  const event = logActivity(app.db, input);
+export async function logAndBroadcast(
+  app: FastifyInstance,
+  input: LogActivityInput,
+): Promise<ActivityEvent> {
+  const event = await logActivity(app.db, input);
   app.hub.broadcast(input.boardId, {
     type: 'activity.created',
     boardId: input.boardId,
@@ -49,8 +51,12 @@ export function logAndBroadcast(app: FastifyInstance, input: LogActivityInput): 
   return event;
 }
 
-export function getActivity(db: DB, boardId: string, limit = 50): ActivityEvent[] {
-  const rows = db
+export async function getActivity(
+  db: DB,
+  boardId: string,
+  limit = 50,
+): Promise<ActivityEvent[]> {
+  const rows = await db
     .select({
       id: activity.id,
       boardId: activity.boardId,
@@ -64,8 +70,7 @@ export function getActivity(db: DB, boardId: string, limit = 50): ActivityEvent[
     .innerJoin(users, eq(users.id, activity.actorId))
     .where(eq(activity.boardId, boardId))
     .orderBy(desc(activity.id))
-    .limit(limit)
-    .all();
+    .limit(limit);
 
   return rows.map((row) => {
     let parsed: Record<string, unknown> = {};

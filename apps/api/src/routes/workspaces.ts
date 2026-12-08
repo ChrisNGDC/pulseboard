@@ -36,14 +36,22 @@ import {
 type WorkspaceRow = typeof workspaces.$inferSelect;
 type InviteRow = typeof invites.$inferSelect;
 
-function loadWorkspace(app: FastifyInstance, workspaceId: string): WorkspaceRow {
-  const row = app.db.select().from(workspaces).where(eq(workspaces.id, workspaceId)).get();
+async function loadWorkspace(app: FastifyInstance, workspaceId: string): Promise<WorkspaceRow> {
+  const [row] = await app.db
+    .select()
+    .from(workspaces)
+    .where(eq(workspaces.id, workspaceId))
+    .limit(1);
   if (!row) throw notFound('Workspace not found');
   return row;
 }
 
-function roleOf(app: FastifyInstance, workspaceId: string, userId: string): WorkspaceRole | null {
-  const row = app.db
+async function roleOf(
+  app: FastifyInstance,
+  workspaceId: string,
+  userId: string,
+): Promise<WorkspaceRole | null> {
+  const [row] = await app.db
     .select({ role: workspaceMembers.role })
     .from(workspaceMembers)
     .where(
@@ -52,49 +60,47 @@ function roleOf(app: FastifyInstance, workspaceId: string, userId: string): Work
         eq(workspaceMembers.userId, userId),
       ),
     )
-    .get();
+    .limit(1);
   return (row?.role as WorkspaceRole | undefined) ?? null;
 }
 
-function requireWorkspaceMember(
+async function requireWorkspaceMember(
   app: FastifyInstance,
   workspaceId: string,
   user: { id: string; role: 'admin' | 'user' },
 ) {
-  const workspace = loadWorkspace(app, workspaceId);
-  const role = roleOf(app, workspaceId, user.id);
+  const workspace = await loadWorkspace(app, workspaceId);
+  const role = await roleOf(app, workspaceId, user.id);
   if (!role) throw forbidden('You are not a member of this workspace');
   return { workspace, role };
 }
 
-function requireWorkspaceManager(
+async function requireWorkspaceManager(
   app: FastifyInstance,
   workspaceId: string,
   user: { id: string; role: 'admin' | 'user' },
 ) {
-  const workspace = loadWorkspace(app, workspaceId);
-  const role = roleOf(app, workspaceId, user.id);
+  const workspace = await loadWorkspace(app, workspaceId);
+  const role = await roleOf(app, workspaceId, user.id);
   if (!isWorkspaceManager(workspace, role, user)) {
     throw forbidden('You do not have permission to manage this workspace');
   }
   return { workspace, role };
 }
 
-function serializeWorkspace(
+async function serializeWorkspace(
   app: FastifyInstance,
   workspace: WorkspaceRow,
   role: WorkspaceRole | null,
-): Workspace {
-  const boardCount = app.db
+): Promise<Workspace> {
+  const [boardCount] = await app.db
     .select({ count: sql<number>`count(*)` })
     .from(boards)
-    .where(and(eq(boards.workspaceId, workspace.id), isNull(boards.archivedAt)))
-    .get();
-  const memberCount = app.db
+    .where(and(eq(boards.workspaceId, workspace.id), isNull(boards.archivedAt)));
+  const [memberCount] = await app.db
     .select({ count: sql<number>`count(*)` })
     .from(workspaceMembers)
-    .where(eq(workspaceMembers.workspaceId, workspace.id))
-    .get();
+    .where(eq(workspaceMembers.workspaceId, workspace.id));
 
   return {
     ...workspace,
@@ -136,12 +142,12 @@ function makeToken(): string {
 export function invitePreviewRoutes(app: FastifyInstance): void {
   app.get('/api/invites/:token/preview', async (req) => {
     const { token } = req.params as { token: string };
-    const invite = requireInviteByToken(app.db, token);
-    const workspace = app.db
+    const invite = await requireInviteByToken(app.db, token);
+    const [workspace] = await app.db
       .select()
       .from(workspaces)
       .where(eq(workspaces.id, invite.workspaceId))
-      .get();
+      .limit(1);
     const state = inviteState(invite);
     return {
       invite: {
@@ -163,17 +169,18 @@ export function workspaceRoutes(app: FastifyInstance): void {
 
   app.get('/api/workspaces', async (req) => {
     const user = req.user!;
-    const rows = app.db
+    const rows = await app.db
       .select({ workspace: workspaces, role: workspaceMembers.role })
       .from(workspaceMembers)
       .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
       .where(eq(workspaceMembers.userId, user.id))
-      .orderBy(desc(workspaces.isPersonal), asc(workspaces.createdAt))
-      .all();
+      .orderBy(desc(workspaces.isPersonal), asc(workspaces.createdAt));
 
     return {
-      workspaces: rows.map(({ workspace, role }) =>
-        serializeWorkspace(app, workspace, role as WorkspaceRole),
+      workspaces: await Promise.all(
+        rows.map(({ workspace, role }) =>
+          serializeWorkspace(app, workspace, role as WorkspaceRole),
+        ),
       ),
     };
   });
@@ -194,29 +201,28 @@ export function workspaceRoutes(app: FastifyInstance): void {
       createdAt: now,
       updatedAt: now,
     };
-    app.db.insert(workspaces).values(row).run();
-    app.db
+    await app.db.insert(workspaces).values(row);
+    await app.db
       .insert(workspaceMembers)
-      .values({ workspaceId: row.id, userId: user.id, role: 'owner', joinedAt: now })
-      .run();
+      .values({ workspaceId: row.id, userId: user.id, role: 'owner', joinedAt: now });
 
-    return reply.code(201).send({ workspace: serializeWorkspace(app, row, 'owner') });
+    return reply.code(201).send({ workspace: await serializeWorkspace(app, row, 'owner') });
   });
 
   app.get('/api/workspaces/:workspaceId', async (req) => {
     const user = req.user!;
     const { workspaceId } = req.params as { workspaceId: string };
-    const { workspace, role } = requireWorkspaceMember(app, workspaceId, user);
-    return { workspace: serializeWorkspace(app, workspace, role) };
+    const { workspace, role } = await requireWorkspaceMember(app, workspaceId, user);
+    return { workspace: await serializeWorkspace(app, workspace, role) };
   });
 
   app.patch('/api/workspaces/:workspaceId', async (req) => {
     const user = req.user!;
     const { workspaceId } = req.params as { workspaceId: string };
-    const { workspace, role } = requireWorkspaceManager(app, workspaceId, user);
+    const { workspace, role } = await requireWorkspaceManager(app, workspaceId, user);
     const input = updateWorkspaceInputSchema.parse(req.body);
 
-    const updated = app.db
+    const [updated] = await app.db
       .update(workspaces)
       .set({
         name: input.name ?? workspace.name,
@@ -232,10 +238,9 @@ export function workspaceRoutes(app: FastifyInstance): void {
         updatedAt: new Date().toISOString(),
       })
       .where(eq(workspaces.id, workspaceId))
-      .returning()
-      .get();
+      .returning();
 
-    return { workspace: serializeWorkspace(app, updated, role) };
+    return { workspace: await serializeWorkspace(app, updated, role) };
   });
 
   /* ------------------------------- members ------------------------------- */
@@ -243,22 +248,24 @@ export function workspaceRoutes(app: FastifyInstance): void {
   app.get('/api/workspaces/:workspaceId/members', async (req) => {
     const user = req.user!;
     const { workspaceId } = req.params as { workspaceId: string };
-    requireWorkspaceMember(app, workspaceId, user);
+    await requireWorkspaceMember(app, workspaceId, user);
 
-    const members: WorkspaceMember[] = workspaceMembershipRows(app.db, workspaceId).map((row) => ({
-      ...row,
-      role: row.role as WorkspaceRole,
-    }));
+    const members: WorkspaceMember[] = (await workspaceMembershipRows(app.db, workspaceId)).map(
+      (row) => ({
+        ...row,
+        role: row.role as WorkspaceRole,
+      }),
+    );
     return { members };
   });
 
   app.patch('/api/workspaces/:workspaceId/members/:userId', async (req) => {
     const user = req.user!;
     const { workspaceId, userId } = req.params as { workspaceId: string; userId: string };
-    const { workspace, role: actorRole } = requireWorkspaceManager(app, workspaceId, user);
+    const { role: actorRole } = await requireWorkspaceManager(app, workspaceId, user);
     const input = updateMemberRoleInputSchema.parse(req.body);
 
-    const target = app.db
+    const [target] = await app.db
       .select()
       .from(workspaceMembers)
       .where(
@@ -267,7 +274,7 @@ export function workspaceRoutes(app: FastifyInstance): void {
           eq(workspaceMembers.userId, userId),
         ),
       )
-      .get();
+      .limit(1);
     if (!target) throw notFound('Member not found');
     if (target.role === 'owner') {
       throw badRequest('Transfer workspace ownership before changing the owner role');
@@ -279,7 +286,7 @@ export function workspaceRoutes(app: FastifyInstance): void {
       throw forbidden('Only the workspace owner can change another admin');
     }
 
-    const updated = app.db
+    const [updated] = await app.db
       .update(workspaceMembers)
       .set({ role: input.role })
       .where(
@@ -288,8 +295,7 @@ export function workspaceRoutes(app: FastifyInstance): void {
           eq(workspaceMembers.userId, userId),
         ),
       )
-      .returning()
-      .get();
+      .returning();
 
     return { member: { userId, role: updated.role } };
   });
@@ -297,9 +303,9 @@ export function workspaceRoutes(app: FastifyInstance): void {
   app.delete('/api/workspaces/:workspaceId/members/:userId', async (req) => {
     const user = req.user!;
     const { workspaceId, userId } = req.params as { workspaceId: string; userId: string };
-    const { workspace } = requireWorkspaceManager(app, workspaceId, user);
+    const { workspace } = await requireWorkspaceManager(app, workspaceId, user);
 
-    const target = app.db
+    const [target] = await app.db
       .select()
       .from(workspaceMembers)
       .where(
@@ -308,35 +314,32 @@ export function workspaceRoutes(app: FastifyInstance): void {
           eq(workspaceMembers.userId, userId),
         ),
       )
-      .get();
+      .limit(1);
     if (!target) throw notFound('Member not found');
     if (target.role === 'owner' || workspace.ownerId === userId) {
       throw badRequest('Transfer workspace ownership before removing the owner');
     }
 
-    app.db
+    await app.db
       .delete(workspaceMembers)
       .where(
         and(
           eq(workspaceMembers.workspaceId, workspaceId),
           eq(workspaceMembers.userId, userId),
         ),
-      )
-      .run();
+      );
 
     // Remove legacy direct grants for boards in this workspace so access is
     // genuinely revoked along with the membership.
-    const boardIds = app.db
+    const boardRows = await app.db
       .select({ id: boards.id })
       .from(boards)
-      .where(eq(boards.workspaceId, workspaceId))
-      .all()
-      .map((row) => row.id);
+      .where(eq(boards.workspaceId, workspaceId));
+    const boardIds = boardRows.map((row) => row.id);
     if (boardIds.length > 0) {
-      app.db
+      await app.db
         .delete(boardMembers)
-        .where(and(inArray(boardMembers.boardId, boardIds), eq(boardMembers.userId, userId)))
-        .run();
+        .where(and(inArray(boardMembers.boardId, boardIds), eq(boardMembers.userId, userId)));
     }
 
     return { ok: true };
@@ -345,34 +348,33 @@ export function workspaceRoutes(app: FastifyInstance): void {
   app.post('/api/workspaces/:workspaceId/leave', async (req) => {
     const user = req.user!;
     const { workspaceId } = req.params as { workspaceId: string };
-    const { workspace, role } = requireWorkspaceMember(app, workspaceId, user);
+    const { workspace, role } = await requireWorkspaceMember(app, workspaceId, user);
     if (role === 'owner' || workspace.ownerId === user.id) {
       throw badRequest('Transfer workspace ownership before leaving');
     }
-    app.db
+    await app.db
       .delete(workspaceMembers)
       .where(
         and(
           eq(workspaceMembers.workspaceId, workspaceId),
           eq(workspaceMembers.userId, user.id),
         ),
-      )
-      .run();
+      );
     return { ok: true };
   });
 
   app.post('/api/workspaces/:workspaceId/transfer', async (req) => {
     const user = req.user!;
     const { workspaceId } = req.params as { workspaceId: string };
-    const workspace = loadWorkspace(app, workspaceId);
-    const actorRole = roleOf(app, workspaceId, user.id);
+    const workspace = await loadWorkspace(app, workspaceId);
+    const actorRole = await roleOf(app, workspaceId, user.id);
     if (workspace.ownerId !== user.id && actorRole !== 'owner') {
       throw forbidden('Only the workspace owner can transfer ownership');
     }
     const input = transferOwnershipInputSchema.parse(req.body);
     if (input.userId === user.id) throw badRequest('You already own this workspace');
 
-    const target = app.db
+    const [target] = await app.db
       .select()
       .from(workspaceMembers)
       .where(
@@ -381,16 +383,15 @@ export function workspaceRoutes(app: FastifyInstance): void {
           eq(workspaceMembers.userId, input.userId),
         ),
       )
-      .get();
+      .limit(1);
     if (!target) throw badRequest('Choose an existing workspace member');
 
     const now = new Date().toISOString();
-    app.db
+    await app.db
       .update(workspaces)
       .set({ ownerId: input.userId, updatedAt: now })
-      .where(eq(workspaces.id, workspaceId))
-      .run();
-    app.db
+      .where(eq(workspaces.id, workspaceId));
+    await app.db
       .update(workspaceMembers)
       .set({ role: 'owner' })
       .where(
@@ -398,9 +399,8 @@ export function workspaceRoutes(app: FastifyInstance): void {
           eq(workspaceMembers.workspaceId, workspaceId),
           eq(workspaceMembers.userId, input.userId),
         ),
-      )
-      .run();
-    app.db
+      );
+    await app.db
       .update(workspaceMembers)
       .set({ role: 'admin' })
       .where(
@@ -408,8 +408,7 @@ export function workspaceRoutes(app: FastifyInstance): void {
           eq(workspaceMembers.workspaceId, workspaceId),
           eq(workspaceMembers.userId, user.id),
         ),
-      )
-      .run();
+      );
 
     return { ok: true };
   });
@@ -419,14 +418,13 @@ export function workspaceRoutes(app: FastifyInstance): void {
   app.get('/api/workspaces/:workspaceId/invites', async (req) => {
     const user = req.user!;
     const { workspaceId } = req.params as { workspaceId: string };
-    const { workspace } = requireWorkspaceManager(app, workspaceId, user);
+    const { workspace } = await requireWorkspaceManager(app, workspaceId, user);
 
-    const rows = app.db
+    const rows = await app.db
       .select()
       .from(invites)
       .where(eq(invites.workspaceId, workspaceId))
-      .orderBy(sql`${invites.createdAt} DESC`)
-      .all();
+      .orderBy(sql`${invites.createdAt} DESC`);
 
     return {
       invites: rows.map((row) => ({
@@ -445,7 +443,7 @@ export function workspaceRoutes(app: FastifyInstance): void {
   app.post('/api/workspaces/:workspaceId/invites', async (req, reply) => {
     const user = req.user!;
     const { workspaceId } = req.params as { workspaceId: string };
-    requireWorkspaceManager(app, workspaceId, user);
+    await requireWorkspaceManager(app, workspaceId, user);
     const input = inviteInputSchema.parse(req.body ?? {});
     const email = input.email ? input.email.toLowerCase() : null;
     const now = new Date();
@@ -454,9 +452,13 @@ export function workspaceRoutes(app: FastifyInstance): void {
     // Existing accounts join immediately; the invite row is kept as an audit
     // trail (status accepted) rather than a redeemable token.
     if (email) {
-      const existing = app.db.select().from(users).where(eq(users.email, email)).get();
+      const [existing] = await app.db
+        .select()
+        .from(users)
+        .where(eq(users.email, email))
+        .limit(1);
       if (existing) {
-        ensureMembership(app.db, workspaceId, existing.id, input.role);
+        await ensureMembership(app.db, workspaceId, existing.id, input.role);
         const invite: InviteRow = {
           id: randomUUID(),
           workspaceId,
@@ -470,7 +472,7 @@ export function workspaceRoutes(app: FastifyInstance): void {
           createdBy: user.id,
           createdAt: now.toISOString(),
         };
-        app.db.insert(invites).values(invite).run();
+        await app.db.insert(invites).values(invite);
         return reply.code(201).send({ invite: serializeInvite(invite), addedExisting: true });
       }
     }
@@ -488,7 +490,7 @@ export function workspaceRoutes(app: FastifyInstance): void {
       createdBy: user.id,
       createdAt: now.toISOString(),
     };
-    app.db.insert(invites).values(invite).run();
+    await app.db.insert(invites).values(invite);
 
     return reply
       .code(201)
@@ -498,22 +500,30 @@ export function workspaceRoutes(app: FastifyInstance): void {
   app.delete('/api/invites/:inviteId', async (req) => {
     const user = req.user!;
     const { inviteId } = req.params as { inviteId: string };
-    const invite = app.db.select().from(invites).where(eq(invites.id, inviteId)).get();
+    const [invite] = await app.db
+      .select()
+      .from(invites)
+      .where(eq(invites.id, inviteId))
+      .limit(1);
     if (!invite) throw notFound('Invite not found');
-    requireWorkspaceManager(app, invite.workspaceId, user);
+    await requireWorkspaceManager(app, invite.workspaceId, user);
 
-    app.db.update(invites).set({ status: 'revoked' }).where(eq(invites.id, inviteId)).run();
+    await app.db.update(invites).set({ status: 'revoked' }).where(eq(invites.id, inviteId));
     return { ok: true };
   });
 
   app.post('/api/invites/:inviteId/resend', async (req) => {
     const user = req.user!;
     const { inviteId } = req.params as { inviteId: string };
-    const invite = app.db.select().from(invites).where(eq(invites.id, inviteId)).get();
+    const [invite] = await app.db
+      .select()
+      .from(invites)
+      .where(eq(invites.id, inviteId))
+      .limit(1);
     if (!invite) throw notFound('Invite not found');
-    requireWorkspaceManager(app, invite.workspaceId, user);
+    await requireWorkspaceManager(app, invite.workspaceId, user);
 
-    const updated = app.db
+    const [updated] = await app.db
       .update(invites)
       .set({
         status: 'active',
@@ -522,8 +532,7 @@ export function workspaceRoutes(app: FastifyInstance): void {
         maxUses: Math.max(invite.maxUses, 1),
       })
       .where(eq(invites.id, inviteId))
-      .returning()
-      .get();
+      .returning();
 
     return { invite: { ...serializeInvite(updated), link: inviteLink(updated.token) } };
   });
@@ -531,8 +540,8 @@ export function workspaceRoutes(app: FastifyInstance): void {
   app.post('/api/invites/:token/accept', async (req) => {
     const user = req.user!;
     const { token } = req.params as { token: string };
-    const invite = requireInviteByToken(app.db, token);
-    const result = acceptInvite(app.db, invite, { id: user.id, email: user.email });
+    const invite = await requireInviteByToken(app.db, token);
+    const result = await acceptInvite(app.db, invite, { id: user.id, email: user.email });
     return { workspaceId: result.workspaceId, role: result.role, alreadyMember: result.alreadyMember };
   });
 }

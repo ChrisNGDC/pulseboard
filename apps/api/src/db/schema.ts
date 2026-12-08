@@ -1,11 +1,17 @@
 import {
+  boolean,
   index,
   integer,
+  pgTable,
   primaryKey,
-  sqliteTable,
   text,
-} from 'drizzle-orm/sqlite-core';
-export const users = sqliteTable('users', {
+} from 'drizzle-orm/pg-core';
+
+// Timestamps and date-only values are stored as ISO-8601 text on purpose.
+// Every write uses `new Date().toISOString()` (UTC), so lexicographic
+// comparison matches chronological order and the JSON contract is unchanged.
+
+export const users = pgTable('users', {
   id: text('id').primaryKey(),
   username: text('username').notNull().unique(),
   displayName: text('display_name').notNull(),
@@ -13,17 +19,15 @@ export const users = sqliteTable('users', {
   email: text('email').unique(),
   passwordHash: text('password_hash').notNull(),
   role: text('role').notNull().default('user'),
-  isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
-  mustChangePassword: integer('must_change_password', { mode: 'boolean' })
-    .notNull()
-    .default(false),
+  isActive: boolean('is_active').notNull().default(true),
+  mustChangePassword: boolean('must_change_password').notNull().default(false),
   /** Hex from the shared palette; null falls back to the generated gradient. */
   avatarColor: text('avatar_color'),
   lastSeenAt: text('last_seen_at'),
   createdAt: text('created_at').notNull(),
 });
 
-export const workspaces = sqliteTable(
+export const workspaces = pgTable(
   'workspaces',
   {
     id: text('id').primaryKey(),
@@ -34,17 +38,15 @@ export const workspaces = sqliteTable(
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     description: text('description').notNull().default(''),
-    isPersonal: integer('is_personal', { mode: 'boolean' }).notNull().default(false),
+    isPersonal: boolean('is_personal').notNull().default(false),
     archivedAt: text('archived_at'),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
   },
-  (t) => [
-    index('workspaces_owner_idx').on(t.ownerId),
-  ],
+  (t) => [index('workspaces_owner_idx').on(t.ownerId)],
 );
 
-export const workspaceMembers = sqliteTable(
+export const workspaceMembers = pgTable(
   'workspace_members',
   {
     workspaceId: text('workspace_id')
@@ -62,7 +64,7 @@ export const workspaceMembers = sqliteTable(
   ],
 );
 
-export const sessions = sqliteTable(
+export const sessions = pgTable(
   'sessions',
   {
     /** SHA-256 of the raw session token (raw token never touches the DB). */
@@ -76,7 +78,7 @@ export const sessions = sqliteTable(
   (t) => [index('sessions_user_idx').on(t.userId)],
 );
 
-export const boards = sqliteTable(
+export const boards = pgTable(
   'boards',
   {
     id: text('id').primaryKey(),
@@ -100,7 +102,7 @@ export const boards = sqliteTable(
   ],
 );
 
-export const boardMembers = sqliteTable(
+export const boardMembers = pgTable(
   'board_members',
   {
     boardId: text('board_id')
@@ -117,7 +119,7 @@ export const boardMembers = sqliteTable(
   ],
 );
 
-export const lists = sqliteTable(
+export const lists = pgTable(
   'lists',
   {
     id: text('id').primaryKey(),
@@ -132,7 +134,7 @@ export const lists = sqliteTable(
   (t) => [index('lists_board_idx').on(t.boardId, t.rank)],
 );
 
-export const cards = sqliteTable(
+export const cards = pgTable(
   'cards',
   {
     id: text('id').primaryKey(),
@@ -162,7 +164,7 @@ export const cards = sqliteTable(
   ],
 );
 
-export const comments = sqliteTable(
+export const comments = pgTable(
   'comments',
   {
     id: text('id').primaryKey(),
@@ -184,9 +186,12 @@ export const comments = sqliteTable(
   ],
 );
 
-export const activity = sqliteTable(  'activity',
+export const activity = pgTable(
+  'activity',
   {
-    id: integer('id').primaryKey({ autoIncrement: true }),
+    // `generatedByDefaultAsIdentity` lets the SQLite importer keep row ids,
+    // while normal inserts still get a sequence value.
+    id: integer('id').primaryKey().generatedByDefaultAsIdentity(),
     boardId: text('board_id')
       .notNull()
       .references(() => boards.id, { onDelete: 'cascade' }),
@@ -201,7 +206,7 @@ export const activity = sqliteTable(  'activity',
   (t) => [index('activity_board_idx').on(t.boardId, t.id)],
 );
 
-export const labels = sqliteTable(
+export const labels = pgTable(
   'labels',
   {
     id: text('id').primaryKey(),
@@ -215,7 +220,7 @@ export const labels = sqliteTable(
   (t) => [index('labels_board_idx').on(t.boardId)],
 );
 
-export const cardLabels = sqliteTable(
+export const cardLabels = pgTable(
   'card_labels',
   {
     cardId: text('card_id')
@@ -232,7 +237,7 @@ export const cardLabels = sqliteTable(
   ],
 );
 
-export const cardAssignees = sqliteTable(
+export const cardAssignees = pgTable(
   'card_assignees',
   {
     cardId: text('card_id')
@@ -249,7 +254,7 @@ export const cardAssignees = sqliteTable(
   ],
 );
 
-export const checklistItems = sqliteTable(
+export const checklistItems = pgTable(
   'checklist_items',
   {
     id: text('id').primaryKey(),
@@ -257,7 +262,7 @@ export const checklistItems = sqliteTable(
       .notNull()
       .references(() => cards.id, { onDelete: 'cascade' }),
     title: text('title').notNull(),
-    done: integer('done', { mode: 'boolean' }).notNull().default(false),
+    done: boolean('done').notNull().default(false),
     rank: text('rank').notNull(),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
@@ -265,7 +270,7 @@ export const checklistItems = sqliteTable(
   (t) => [index('checklist_card_idx').on(t.cardId, t.rank)],
 );
 
-export const invites = sqliteTable(
+export const invites = pgTable(
   'invites',
   {
     id: text('id').primaryKey(),
@@ -292,7 +297,7 @@ export const invites = sqliteTable(
   ],
 );
 
-export const boardShares = sqliteTable(
+export const boardShares = pgTable(
   'board_shares',
   {
     boardId: text('board_id')
@@ -309,7 +314,7 @@ export const boardShares = sqliteTable(
   (t) => [index('board_shares_token_idx').on(t.token)],
 );
 
-export const favorites = sqliteTable(
+export const favorites = pgTable(
   'favorites',
   {
     userId: text('user_id')
@@ -326,7 +331,7 @@ export const favorites = sqliteTable(
   ],
 );
 
-export const appSettings = sqliteTable('app_settings', {
+export const appSettings = pgTable('app_settings', {
   key: text('key').primaryKey(),
   value: text('value').notNull(),
   updatedAt: text('updated_at').notNull(),

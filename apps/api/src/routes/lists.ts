@@ -19,24 +19,24 @@ function actorOf(user: { id: string; displayName: string }): Actor {
   return { id: user.id, displayName: user.displayName };
 }
 
-function findList(app: FastifyInstance, listId: string): KanbanList | undefined {
-  return app.db.select().from(lists).where(eq(lists.id, listId)).get();
+async function findList(app: FastifyInstance, listId: string): Promise<KanbanList | undefined> {
+  const [row] = await app.db.select().from(lists).where(eq(lists.id, listId)).limit(1);
+  return row;
 }
 
-function loadList(app: FastifyInstance, listId: string): KanbanList {
-  const list = findList(app, listId);
+async function loadList(app: FastifyInstance, listId: string): Promise<KanbanList> {
+  const list = await findList(app, listId);
   if (!list) throw notFound('List not found');
   return list;
 }
 
-function lastListRank(app: FastifyInstance, boardId: string): string | null {
-  const row = app.db
+async function lastListRank(app: FastifyInstance, boardId: string): Promise<string | null> {
+  const [row] = await app.db
     .select({ rank: lists.rank })
     .from(lists)
     .where(eq(lists.boardId, boardId))
     .orderBy(desc(lists.rank))
-    .limit(1)
-    .get();
+    .limit(1);
   return row?.rank ?? null;
 }
 
@@ -46,7 +46,7 @@ export function listRoutes(app: FastifyInstance): void {
   app.post('/api/boards/:boardId/lists', async (req, reply) => {
     const user = req.user!;
     const { boardId } = req.params as { boardId: string };
-    requireBoardAccess(app.db, boardId, user, 'edit');
+    await requireBoardAccess(app.db, boardId, user, 'edit');
     const input = createListInputSchema.parse(req.body);
     const now = new Date().toISOString();
 
@@ -54,14 +54,14 @@ export function listRoutes(app: FastifyInstance): void {
       id: randomUUID(),
       boardId,
       title: input.title,
-      rank: rankForAppend(lastListRank(app, boardId)),
+      rank: rankForAppend(await lastListRank(app, boardId)),
       createdAt: now,
       updatedAt: now,
     };
 
-    app.db.insert(lists).values(list).run();
+    await app.db.insert(lists).values(list);
 
-    logAndBroadcast(app, {
+    await logAndBroadcast(app, {
       boardId,
       actor: actorOf(user),
       type: 'list.created',
@@ -80,18 +80,17 @@ export function listRoutes(app: FastifyInstance): void {
   app.patch('/api/lists/:listId', async (req) => {
     const user = req.user!;
     const { listId } = req.params as { listId: string };
-    const list = loadList(app, listId);
-    requireBoardAccess(app.db, list.boardId, user, 'edit');
+    const list = await loadList(app, listId);
+    await requireBoardAccess(app.db, list.boardId, user, 'edit');
     const input = updateListInputSchema.parse(req.body);
 
-    const updated = app.db
+    const [updated] = await app.db
       .update(lists)
       .set({ title: input.title, updatedAt: new Date().toISOString() })
       .where(eq(lists.id, list.id))
-      .returning()
-      .get();
+      .returning();
 
-    logAndBroadcast(app, {
+    await logAndBroadcast(app, {
       boardId: list.boardId,
       actor: actorOf(user),
       type: 'list.renamed',
@@ -110,12 +109,12 @@ export function listRoutes(app: FastifyInstance): void {
   app.delete('/api/lists/:listId', async (req) => {
     const user = req.user!;
     const { listId } = req.params as { listId: string };
-    const list = loadList(app, listId);
-    requireBoardAccess(app.db, list.boardId, user, 'edit');
+    const list = await loadList(app, listId);
+    await requireBoardAccess(app.db, list.boardId, user, 'edit');
 
-    app.db.delete(lists).where(eq(lists.id, list.id)).run();
+    await app.db.delete(lists).where(eq(lists.id, list.id));
 
-    logAndBroadcast(app, {
+    await logAndBroadcast(app, {
       boardId: list.boardId,
       actor: actorOf(user),
       type: 'list.deleted',
@@ -134,8 +133,8 @@ export function listRoutes(app: FastifyInstance): void {
   app.post('/api/lists/:listId/reorder', async (req) => {
     const user = req.user!;
     const { listId } = req.params as { listId: string };
-    const list = loadList(app, listId);
-    requireBoardAccess(app.db, list.boardId, user, 'edit');
+    const list = await loadList(app, listId);
+    await requireBoardAccess(app.db, list.boardId, user, 'edit');
     const input = moveListInputSchema.parse(req.body ?? {});
 
     if (input.prevListId === list.id || input.nextListId === list.id) {
@@ -145,13 +144,13 @@ export function listRoutes(app: FastifyInstance): void {
     let prev: KanbanList | null = null;
     let next: KanbanList | null = null;
     if (input.prevListId) {
-      prev = findList(app, input.prevListId) ?? null;
+      prev = (await findList(app, input.prevListId)) ?? null;
       if (!prev || prev.boardId !== list.boardId) {
         throw badRequest('Previous list must belong to the same board');
       }
     }
     if (input.nextListId) {
-      next = findList(app, input.nextListId) ?? null;
+      next = (await findList(app, input.nextListId)) ?? null;
       if (!next || next.boardId !== list.boardId) {
         throw badRequest('Next list must belong to the same board');
       }
@@ -159,14 +158,13 @@ export function listRoutes(app: FastifyInstance): void {
 
     const rank = rankBetweenOrBadRequest(prev?.rank ?? null, next?.rank ?? null);
 
-    const updated = app.db
+    const [updated] = await app.db
       .update(lists)
       .set({ rank, updatedAt: new Date().toISOString() })
       .where(eq(lists.id, list.id))
-      .returning()
-      .get();
+      .returning();
 
-    logAndBroadcast(app, {
+    await logAndBroadcast(app, {
       boardId: list.boardId,
       actor: actorOf(user),
       type: 'list.reordered',

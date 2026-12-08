@@ -1,17 +1,25 @@
-import Database from 'better-sqlite3';
-import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
-import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
+import pg from 'pg';
 import * as schema from './schema';
 
-export type DB = BetterSQLite3Database<typeof schema>;
-export type SQLite = Database.Database;
+export type DB = NodePgDatabase<typeof schema>;
+export type Pool = pg.Pool;
 
 export interface DbHandle {
   db: DB;
-  sqlite: SQLite;
+  pool: Pool;
+}
+
+export interface CreateDbOptions {
+  max?: number;
+  connectionTimeoutMillis?: number;
+  idleTimeoutMillis?: number;
+  applicationName?: string;
+  /** Sets `search_path` on every pooled connection. Used by tests for isolation. */
+  searchPath?: string;
 }
 
 function resolveMigrationsFolder(): string {
@@ -31,24 +39,32 @@ function resolveMigrationsFolder(): string {
   );
 }
 
-export function createDb(dbPath: string, options: { runMigrations?: boolean } = {}): DbHandle {
-  if (dbPath !== ':memory:') {
-    const dir = path.dirname(dbPath);
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+export function createDb(databaseUrl: string, options: CreateDbOptions = {}): DbHandle {
+  if (options.searchPath !== undefined && !/^[a-z0-9_, "$]+$/i.test(options.searchPath)) {
+    throw new Error(`Invalid search_path: ${options.searchPath}`);
   }
 
-  const sqlite = new Database(dbPath);
-  sqlite.pragma('journal_mode = WAL');
-  sqlite.pragma('foreign_keys = ON');
-  sqlite.pragma('synchronous = NORMAL');
+  const pool = new pg.Pool({
+    connectionString: databaseUrl,
+    max: options.max ?? 5,
+    connectionTimeoutMillis: options.connectionTimeoutMillis ?? 10_000,
+    idleTimeoutMillis: options.idleTimeoutMillis ?? 30_000,
+    application_name: options.applicationName ?? 'pulseboard',
+    ...(options.searchPath ? { options: `-c search_path=${options.searchPath}` } : {}),
+  });
 
-  const db = drizzle(sqlite, { schema });
+  // Errors emitted by idle clients must never crash the process.
+  pool.on('error', (error) => {
+    console.error('[db] idle client error', error.message);
+  });
 
-  if (options.runMigrations !== false) {
-    migrate(db, { migrationsFolder: resolveMigrationsFolder() });
-  }
-
-  return { db, sqlite };
+  const db = drizzle(pool, { schema });
+  return { db, pool };
 }
 
+export async function closeDb(handle: DbHandle): Promise<void> {
+  await handle.pool.end();
+}
+
+export { resolveMigrationsFolder };
 export { schema };

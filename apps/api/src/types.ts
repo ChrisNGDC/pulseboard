@@ -1,12 +1,14 @@
 import type { User } from '@pulseboard/shared';
-import type { DB, SQLite } from './db/client';
+import type { AppConfig } from './config';
+import type { DB, Pool } from './db/client';
 import type { RealtimeHub } from './realtime/hub';
 
 declare module 'fastify' {
   interface FastifyInstance {
     db: DB;
-    sqlite: SQLite;
+    pgPool: Pool;
     hub: RealtimeHub;
+    config: AppConfig;
     sessionSecret: string;
   }
 

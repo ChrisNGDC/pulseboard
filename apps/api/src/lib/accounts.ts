@@ -15,9 +15,9 @@ export function personalWorkspaceId(userId: string): string {
   return `wsp_${userId}`;
 }
 
-export function createPersonalWorkspace(db: DB, user: AccountSeed) {
+export async function createPersonalWorkspace(db: DB, user: AccountSeed) {
   const id = personalWorkspaceId(user.id);
-  const existing = db.select().from(workspaces).where(eq(workspaces.id, id)).get();
+  const [existing] = await db.select().from(workspaces).where(eq(workspaces.id, id)).limit(1);
   if (existing) return existing;
 
   const now = new Date().toISOString();
@@ -33,29 +33,28 @@ export function createPersonalWorkspace(db: DB, user: AccountSeed) {
     createdAt: user.createdAt || now,
     updatedAt: now,
   };
-  db.insert(workspaces).values(row).run();
-  db.insert(workspaceMembers)
+  await db.insert(workspaces).values(row);
+  await db
+    .insert(workspaceMembers)
     .values({ workspaceId: id, userId: user.id, role: 'owner', joinedAt: row.createdAt })
-    .onConflictDoNothing()
-    .run();
+    .onConflictDoNothing();
   return row;
 }
 
-export function ensureMembership(
+export async function ensureMembership(
   db: DB,
   workspaceId: string,
   userId: string,
   role: WorkspaceRole,
-): void {
+): Promise<void> {
   const now = new Date().toISOString();
-  db.insert(workspaceMembers)
+  await db.insert(workspaceMembers)
     .values({ workspaceId, userId, role, joinedAt: now })
     .onConflictDoUpdate({
       target: [workspaceMembers.workspaceId, workspaceMembers.userId],
       // A newer invite must not demote an existing, stronger membership.
       set: { role: sql`CASE WHEN workspace_members.role = 'owner' THEN 'owner' ELSE excluded.role END` },
-    })
-    .run();
+    });
 }
 
 export function inviteIsUsable(row: typeof invites.$inferSelect): boolean {
@@ -75,32 +74,31 @@ export function inviteState(row: typeof invites.$inferSelect) {
   };
 }
 
-function consumeInvite(db: DB, invite: typeof invites.$inferSelect): void {
+async function consumeInvite(db: DB, invite: typeof invites.$inferSelect): Promise<void> {
   const used = invite.usedCount + 1;
-  db.update(invites)
+  await db.update(invites)
     .set({
       usedCount: used,
       status: used >= invite.maxUses ? 'accepted' : 'active',
     })
-    .where(eq(invites.id, invite.id))
-    .run();
+    .where(eq(invites.id, invite.id));
 }
 
 /**
  * Apply a single invite to an account. Throws when the invite is not usable
  * or is bound to a different email address.
  */
-export function acceptInvite(
+export async function acceptInvite(
   db: DB,
   invite: typeof invites.$inferSelect,
   user: { id: string; email: string | null },
-): { workspaceId: string; role: WorkspaceRole; alreadyMember: boolean } {
+): Promise<{ workspaceId: string; role: WorkspaceRole; alreadyMember: boolean }> {
   if (!inviteIsUsable(invite)) throw badRequest('This invite is no longer valid');
   if (invite.email && invite.email.toLowerCase() !== (user.email ?? '').toLowerCase()) {
     throw forbidden('This invite was issued to a different email address');
   }
 
-  const existing = db
+  const [existing] = await db
     .select({ userId: workspaceMembers.userId })
     .from(workspaceMembers)
     .where(
@@ -109,29 +107,30 @@ export function acceptInvite(
         eq(workspaceMembers.userId, user.id),
       ),
     )
-    .get();
+    .limit(1);
   if (existing) {
     return { workspaceId: invite.workspaceId, role: invite.role as WorkspaceRole, alreadyMember: true };
   }
 
   const role = invite.role as WorkspaceRole;
-  ensureMembership(db, invite.workspaceId, user.id, role);
-  consumeInvite(db, invite);
+  await ensureMembership(db, invite.workspaceId, user.id, role);
+  await consumeInvite(db, invite);
   return { workspaceId: invite.workspaceId, role, alreadyMember: false };
 }
 
-export function findInviteByToken(db: DB, token: string) {
-  return db.select().from(invites).where(eq(invites.token, token)).get() ?? null;
+export async function findInviteByToken(db: DB, token: string) {
+  const [row] = await db.select().from(invites).where(eq(invites.token, token)).limit(1);
+  return row ?? null;
 }
 
-export function requireInviteByToken(db: DB, token: string) {
-  const invite = findInviteByToken(db, token);
+export async function requireInviteByToken(db: DB, token: string) {
+  const invite = await findInviteByToken(db, token);
   if (!invite) throw notFound('Invite not found');
   return invite;
 }
 
 /** Invites addressed to this email that can still be used (registration auto-accept). */
-export function pendingInvitesForEmail(db: DB, email: string) {
+export async function pendingInvitesForEmail(db: DB, email: string) {
   const normalized = email.trim().toLowerCase();
   if (!normalized) return [];
   const now = Date.now();
@@ -145,19 +144,18 @@ export function pendingInvitesForEmail(db: DB, email: string) {
         sql`${invites.usedCount} < ${invites.maxUses}`,
         or(isNull(invites.expiresAt), sql`${invites.expiresAt} > ${new Date(now).toISOString()}`),
       ),
-    )
-    .all();
+    );
 }
 
-export function autoAcceptPendingInvites(
+export async function autoAcceptPendingInvites(
   db: DB,
   user: { id: string; email: string | null },
-): number {
+): Promise<number> {
   if (!user.email) return 0;
-  const pending = pendingInvitesForEmail(db, user.email);
+  const pending = await pendingInvitesForEmail(db, user.email);
   let accepted = 0;
   for (const invite of pending) {
-    const existing = db
+    const [existing] = await db
       .select({ userId: workspaceMembers.userId })
       .from(workspaceMembers)
       .where(
@@ -166,18 +164,18 @@ export function autoAcceptPendingInvites(
           eq(workspaceMembers.userId, user.id),
         ),
       )
-      .get();
+      .limit(1);
     if (existing) continue;
-    ensureMembership(db, invite.workspaceId, user.id, invite.role as WorkspaceRole);
-    consumeInvite(db, invite);
+    await ensureMembership(db, invite.workspaceId, user.id, invite.role as WorkspaceRole);
+    await consumeInvite(db, invite);
     accepted += 1;
   }
   return accepted;
 }
 
 /** First registration on a fresh instance becomes the global administrator. */
-export function countUsers(db: DB): number {
-  const row = db.select({ count: sql<number>`count(*)` }).from(users).get();
+export async function countUsers(db: DB): Promise<number> {
+  const [row] = await db.select({ count: sql<number>`count(*)` }).from(users).limit(1);
   return Number(row?.count ?? 0);
 }
 
@@ -191,8 +189,8 @@ export function generateTempPassword(length = 12): string {
 }
 
 /** Used by admin deletion: make sure a target account can receive content. */
-export function activeUserOrThrow(db: DB, userId: string) {
-  const user = db.select().from(users).where(eq(users.id, userId)).get();
+export async function activeUserOrThrow(db: DB, userId: string) {
+  const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
   if (!user) throw badRequest('Target user does not exist');
   return user;
 }

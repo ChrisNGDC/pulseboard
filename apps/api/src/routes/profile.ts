@@ -19,17 +19,17 @@ export function profileRoutes(app: FastifyInstance): void {
     const input = updateProfileInputSchema.parse(req.body);
 
     if (input.email) {
-      const taken = app.db
+      const [taken] = await app.db
         .select()
         .from(users)
         .where(eq(users.email, input.email))
-        .get();
+        .limit(1);
       if (taken && taken.id !== user.id) {
         throw badRequest('That email is already registered');
       }
     }
 
-    const updated = app.db
+    const [updated] = await app.db
       .update(users)
       .set({
         displayName: input.displayName ?? user.displayName,
@@ -37,12 +37,11 @@ export function profileRoutes(app: FastifyInstance): void {
         avatarColor: input.avatarColor !== undefined ? input.avatarColor : user.avatarColor,
       })
       .where(eq(users.id, user.id))
-      .returning()
-      .get();
+      .returning();
     if (!updated) throw unauthorized();
 
     if (input.email) {
-      autoAcceptPendingInvites(app.db, { id: updated.id, email: updated.email });
+      await autoAcceptPendingInvites(app.db, { id: updated.id, email: updated.email });
     }
 
     return { user: toPublicUser(updated) };

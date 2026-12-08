@@ -38,13 +38,13 @@ export function workspaceSummary(workspace: WorkspaceRow): WorkspaceSummary {
   };
 }
 
-export function enrichBoard(
+export async function enrichBoard(
   db: DB,
   board: BoardRow,
   workspace: WorkspaceRow,
   access: Pick<BoardAccess, 'role' | 'canManageBoard'> | null,
   userId: string,
-): Board {
+): Promise<Board> {
   return {
     id: board.id,
     name: board.name,
@@ -56,7 +56,7 @@ export function enrichBoard(
     createdAt: board.createdAt,
     updatedAt: board.updatedAt,
     workspace: workspaceSummary(workspace),
-    favorite: isFavorite(db, board.id, userId),
+    favorite: await isFavorite(db, board.id, userId),
     role: access?.role ?? null,
     canManage: access?.canManageBoard ?? false,
     scope: board.ownerId === userId ? 'own' : 'shared',
@@ -64,15 +64,15 @@ export function enrichBoard(
 }
 
 /** Every board the caller can currently open, enriched for the home screen. */
-export function listAccessibleBoards(db: DB, user: AccessUser): Board[] {
-  const rows = db.select().from(boards).all();
+export async function listAccessibleBoards(db: DB, user: AccessUser): Promise<Board[]> {
+  const rows = await db.select().from(boards);
   const out: Board[] = [];
   for (const board of rows) {
     if (board.archivedAt) continue;
-    const access = resolveBoardAccess(db, board, user);
+    const access = await resolveBoardAccess(db, board, user);
     if (!access) continue;
     if (access.workspace.archivedAt) continue;
-    out.push(enrichBoard(db, board, access.workspace, access, user.id));
+    out.push(await enrichBoard(db, board, access.workspace, access, user.id));
   }
   return out.sort((a, b) => {
     if (Boolean(a.favorite) !== Boolean(b.favorite)) return a.favorite ? -1 : 1;
@@ -83,31 +83,29 @@ export function listAccessibleBoards(db: DB, user: AccessUser): Board[] {
   });
 }
 
-export function getBoardDetail(
+export async function getBoardDetail(
   db: DB,
   boardId: string,
   access: BoardAccess,
   userId: string,
-): BoardDetail {
+): Promise<BoardDetail> {
   const board = access.board;
 
-  const listRows = db
+  const listRows = await db
     .select()
     .from(lists)
     .where(eq(lists.boardId, boardId))
-    .orderBy(asc(lists.rank))
-    .all();
+    .orderBy(asc(lists.rank));
 
-  const cardRows = db
+  const cardRows = await db
     .select()
     .from(cards)
     .where(eq(cards.boardId, boardId))
-    .orderBy(asc(cards.rank))
-    .all();
+    .orderBy(asc(cards.rank));
 
   const memberMap = new Map<string, BoardMember>();
 
-  const workspaceMemberRows = db
+  const workspaceMemberRows = await db
     .select({
       id: users.id,
       username: users.username,
@@ -118,14 +116,13 @@ export function getBoardDetail(
     .from(workspaceMembers)
     .innerJoin(users, eq(users.id, workspaceMembers.userId))
     .where(eq(workspaceMembers.workspaceId, board.workspaceId))
-    .orderBy(asc(users.displayName))
-    .all();
+    .orderBy(asc(users.displayName));
   for (const row of workspaceMemberRows) {
     memberMap.set(row.id, { ...row, role: row.role as WorkspaceRole });
   }
 
   // Legacy direct grants remain visible so assignee pickers keep working.
-  const directRows = db
+  const directRows = await db
     .select({
       id: users.id,
       username: users.username,
@@ -135,14 +132,13 @@ export function getBoardDetail(
     .from(boardMembers)
     .innerJoin(users, eq(users.id, boardMembers.userId))
     .where(eq(boardMembers.boardId, boardId))
-    .orderBy(asc(users.displayName))
-    .all();
+    .orderBy(asc(users.displayName));
   for (const row of directRows) {
     if (!memberMap.has(row.id)) memberMap.set(row.id, { ...row, role: null });
   }
 
   const byList = new Map<string, Card[]>();
-  for (const card of serializeBoardCards(db, boardId, cardRows)) {
+  for (const card of await serializeBoardCards(db, boardId, cardRows)) {
     const arr = byList.get(card.listId) ?? [];
     arr.push(card);
     byList.set(card.listId, arr);
@@ -154,22 +150,22 @@ export function getBoardDetail(
   }));
 
   return {
-    board: enrichBoard(db, board, access.workspace, access, userId),
+    board: await enrichBoard(db, board, access.workspace, access, userId),
     lists: boardLists,
     members: Array.from(memberMap.values()).sort((a, b) =>
       a.displayName.localeCompare(b.displayName),
     ),
-    labels: getBoardLabels(db, boardId),
+    labels: await getBoardLabels(db, boardId),
     workspace: workspaceSummary(access.workspace),
     role: access.role,
     canEdit: access.canEdit,
     canComment: access.canComment,
     canManage: access.canManageBoard,
-    favorite: isFavorite(db, boardId, userId),
+    favorite: await isFavorite(db, boardId, userId),
   };
 }
 
-export function getCardComments(db: DB, cardId: string): Comment[] {
+export async function getCardComments(db: DB, cardId: string): Promise<Comment[]> {
   return db
     .select({
       id: comments.id,
@@ -183,11 +179,11 @@ export function getCardComments(db: DB, cardId: string): Comment[] {
     .from(comments)
     .innerJoin(users, eq(users.id, comments.authorId))
     .where(eq(comments.cardId, cardId))
-    .orderBy(asc(comments.createdAt))
-    .all();
+    .orderBy(asc(comments.createdAt));
 }
 
-export function findBoardRow(db: DB, boardId: string): BoardRow | undefined {
-  return db.select().from(boards).where(eq(boards.id, boardId)).get();
+export async function findBoardRow(db: DB, boardId: string): Promise<BoardRow | undefined> {
+  const [row] = await db.select().from(boards).where(eq(boards.id, boardId)).limit(1);
+  return row;
 }
 

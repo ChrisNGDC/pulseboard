@@ -311,8 +311,7 @@ describe('workspace role matrix', () => {
     for (const board of [shared, secret]) {
       await app.db
         .insert(boardMembers)
-        .values({ boardId: board.id, userId: ben.user.id, addedAt: now })
-        .run();
+        .values({ boardId: board.id, userId: ben.user.id, addedAt: now });
     }
 
     const legacy = await view(ben.cookie, shared.id);

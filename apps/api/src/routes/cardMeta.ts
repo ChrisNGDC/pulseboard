@@ -29,21 +29,21 @@ function actorOf(user: { id: string; displayName: string }): Actor {
   return { id: user.id, displayName: user.displayName };
 }
 
-function loadCard(app: FastifyInstance, cardId: string): CardRow {
-  const row = app.db.select().from(cards).where(eq(cards.id, cardId)).get();
+async function loadCard(app: FastifyInstance, cardId: string): Promise<CardRow> {
+  const [row] = await app.db.select().from(cards).where(eq(cards.id, cardId)).limit(1);
   if (!row) throw notFound('Card not found');
   return row;
 }
 
 /** Persist + broadcast the refreshed card after a metadata mutation. */
-function broadcastCardUpdate(
+async function broadcastCardUpdate(
   app: FastifyInstance,
   row: CardRow,
   actor: Actor,
   fields: string[],
-): Card {
-  const card = loadSerializedCard(app.db, row);
-  logAndBroadcast(app, {
+): Promise<Card> {
+  const card = await loadSerializedCard(app.db, row);
+  await logAndBroadcast(app, {
     boardId: row.boardId,
     actor,
     type: 'card.updated',
@@ -66,11 +66,11 @@ export function cardMetaRoutes(app: FastifyInstance): void {
   app.post('/api/cards/:cardId/assignees', async (req, reply) => {
     const user = req.user!;
     const { cardId } = req.params as { cardId: string };
-    const row = loadCard(app, cardId);
-    const access = requireBoardAccess(app.db, row.boardId, user, 'edit');
+    const row = await loadCard(app, cardId);
+    const access = await requireBoardAccess(app.db, row.boardId, user, 'edit');
     const input = assignCardInputSchema.parse(req.body);
 
-    const workspaceMember = app.db
+    const [workspaceMember] = await app.db
       .select({ displayName: users.displayName })
       .from(workspaceMembers)
       .innerJoin(users, eq(users.id, workspaceMembers.userId))
@@ -80,39 +80,37 @@ export function cardMetaRoutes(app: FastifyInstance): void {
           eq(workspaceMembers.userId, input.userId),
         ),
       )
-      .get();
-    const directMember = app.db
+      .limit(1);
+    const [directMember] = await app.db
       .select({ displayName: users.displayName })
       .from(boardMembers)
       .innerJoin(users, eq(users.id, boardMembers.userId))
       .where(and(eq(boardMembers.boardId, row.boardId), eq(boardMembers.userId, input.userId)))
-      .get();
+      .limit(1);
     if (!workspaceMember && !directMember) {
       throw badRequest('Only workspace members can be assigned');
     }
 
-    app.db
+    await app.db
       .insert(cardAssignees)
       .values({ cardId: row.id, userId: input.userId, addedAt: new Date().toISOString() })
-      .onConflictDoNothing()
-      .run();
+      .onConflictDoNothing();
 
-    const card = broadcastCardUpdate(app, row, actorOf(user), ['assignees']);
+    const card = await broadcastCardUpdate(app, row, actorOf(user), ['assignees']);
     return reply.code(201).send({ card });
   });
 
   app.delete('/api/cards/:cardId/assignees/:userId', async (req) => {
     const user = req.user!;
     const { cardId, userId } = req.params as { cardId: string; userId: string };
-    const row = loadCard(app, cardId);
-    requireBoardAccess(app.db, row.boardId, user, 'edit');
+    const row = await loadCard(app, cardId);
+    await requireBoardAccess(app.db, row.boardId, user, 'edit');
 
-    app.db
+    await app.db
       .delete(cardAssignees)
-      .where(and(eq(cardAssignees.cardId, row.id), eq(cardAssignees.userId, userId)))
-      .run();
+      .where(and(eq(cardAssignees.cardId, row.id), eq(cardAssignees.userId, userId)));
 
-    const card = broadcastCardUpdate(app, row, actorOf(user), ['assignees']);
+    const card = await broadcastCardUpdate(app, row, actorOf(user), ['assignees']);
     return { card };
   });
 
@@ -121,29 +119,30 @@ export function cardMetaRoutes(app: FastifyInstance): void {
   app.put('/api/cards/:cardId/labels', async (req) => {
     const user = req.user!;
     const { cardId } = req.params as { cardId: string };
-    const row = loadCard(app, cardId);
-    requireBoardAccess(app.db, row.boardId, user, 'edit');
+    const row = await loadCard(app, cardId);
+    await requireBoardAccess(app.db, row.boardId, user, 'edit');
     const input = setCardLabelsInputSchema.parse(req.body);
     const labelIds = Array.from(new Set(input.labelIds));
 
     if (labelIds.length > 0) {
-      const found = app.db
+      const found = await app.db
         .select({ id: labels.id })
         .from(labels)
-        .where(and(inArray(labels.id, labelIds), eq(labels.boardId, row.boardId)))
-        .all();
+        .where(and(inArray(labels.id, labelIds), eq(labels.boardId, row.boardId)));
       if (found.length !== labelIds.length) {
         throw badRequest('One or more labels do not belong to this board');
       }
     }
 
-    app.db.delete(cardLabels).where(eq(cardLabels.cardId, row.id)).run();
+    await app.db.delete(cardLabels).where(eq(cardLabels.cardId, row.id));
     const addedAt = new Date().toISOString();
-    for (const labelId of labelIds) {
-      app.db.insert(cardLabels).values({ cardId: row.id, labelId, addedAt }).run();
+    if (labelIds.length > 0) {
+      await app.db
+        .insert(cardLabels)
+        .values(labelIds.map((labelId) => ({ cardId: row.id, labelId, addedAt })));
     }
 
-    const card = broadcastCardUpdate(app, row, actorOf(user), ['labels']);
+    const card = await broadcastCardUpdate(app, row, actorOf(user), ['labels']);
     return { card };
   });
 
@@ -152,7 +151,7 @@ export function cardMetaRoutes(app: FastifyInstance): void {
   app.post('/api/boards/:boardId/labels', async (req, reply) => {
     const user = req.user!;
     const { boardId } = req.params as { boardId: string };
-    requireBoardAccess(app.db, boardId, user, 'edit');
+    await requireBoardAccess(app.db, boardId, user, 'edit');
     const input = createLabelInputSchema.parse(req.body);
 
     const label: Label = {
@@ -162,7 +161,7 @@ export function cardMetaRoutes(app: FastifyInstance): void {
       color: input.color,
       createdAt: new Date().toISOString(),
     };
-    app.db.insert(labels).values(label).run();
+    await app.db.insert(labels).values(label);
 
     app.hub.broadcast(boardId, {
       type: 'label.created',
@@ -177,17 +176,20 @@ export function cardMetaRoutes(app: FastifyInstance): void {
   app.patch('/api/labels/:labelId', async (req) => {
     const user = req.user!;
     const { labelId } = req.params as { labelId: string };
-    const existing = app.db.select().from(labels).where(eq(labels.id, labelId)).get();
+    const [existing] = await app.db
+      .select()
+      .from(labels)
+      .where(eq(labels.id, labelId))
+      .limit(1);
     if (!existing) throw notFound('Label not found');
-    requireBoardAccess(app.db, existing.boardId, user, 'edit');
+    await requireBoardAccess(app.db, existing.boardId, user, 'edit');
 
     const input = updateLabelInputSchema.parse(req.body);
-    const label = app.db
+    const [label] = await app.db
       .update(labels)
       .set({ name: input.name, color: input.color })
       .where(eq(labels.id, labelId))
-      .returning()
-      .get();
+      .returning();
 
     app.hub.broadcast(existing.boardId, {
       type: 'label.updated',
@@ -202,11 +204,15 @@ export function cardMetaRoutes(app: FastifyInstance): void {
   app.delete('/api/labels/:labelId', async (req) => {
     const user = req.user!;
     const { labelId } = req.params as { labelId: string };
-    const existing = app.db.select().from(labels).where(eq(labels.id, labelId)).get();
+    const [existing] = await app.db
+      .select()
+      .from(labels)
+      .where(eq(labels.id, labelId))
+      .limit(1);
     if (!existing) throw notFound('Label not found');
-    requireBoardAccess(app.db, existing.boardId, user, 'edit');
+    await requireBoardAccess(app.db, existing.boardId, user, 'edit');
 
-    app.db.delete(labels).where(eq(labels.id, labelId)).run();
+    await app.db.delete(labels).where(eq(labels.id, labelId));
 
     app.hub.broadcast(existing.boardId, {
       type: 'label.deleted',

@@ -24,28 +24,29 @@ function actorOf(user: { id: string; displayName: string }): Actor {
   return { id: user.id, displayName: user.displayName };
 }
 
-function findList(app: FastifyInstance, listId: string): KanbanList | undefined {
-  return app.db.select().from(lists).where(eq(lists.id, listId)).get();
+async function findList(app: FastifyInstance, listId: string): Promise<KanbanList | undefined> {
+  const [row] = await app.db.select().from(lists).where(eq(lists.id, listId)).limit(1);
+  return row;
 }
 
-function findCard(app: FastifyInstance, cardId: string): CardRow | undefined {
-  return app.db.select().from(cards).where(eq(cards.id, cardId)).get();
+async function findCard(app: FastifyInstance, cardId: string): Promise<CardRow | undefined> {
+  const [row] = await app.db.select().from(cards).where(eq(cards.id, cardId)).limit(1);
+  return row;
 }
 
-function loadCard(app: FastifyInstance, cardId: string): CardRow {
-  const card = findCard(app, cardId);
+async function loadCard(app: FastifyInstance, cardId: string): Promise<CardRow> {
+  const card = await findCard(app, cardId);
   if (!card) throw notFound('Card not found');
   return card;
 }
 
-function lastCardRank(app: FastifyInstance, listId: string): string | null {
-  const row = app.db
+async function lastCardRank(app: FastifyInstance, listId: string): Promise<string | null> {
+  const [row] = await app.db
     .select({ rank: cards.rank })
     .from(cards)
     .where(eq(cards.listId, listId))
     .orderBy(desc(cards.rank))
-    .limit(1)
-    .get();
+    .limit(1);
   return row?.rank ?? null;
 }
 
@@ -55,9 +56,9 @@ export function cardRoutes(app: FastifyInstance): void {
   app.post('/api/lists/:listId/cards', async (req, reply) => {
     const user = req.user!;
     const { listId } = req.params as { listId: string };
-    const list = findList(app, listId);
+    const list = await findList(app, listId);
     if (!list) throw notFound('List not found');
-    requireBoardAccess(app.db, list.boardId, user, 'edit');
+    await requireBoardAccess(app.db, list.boardId, user, 'edit');
 
     const input = createCardInputSchema.parse(req.body);
     const now = new Date().toISOString();
@@ -70,17 +71,17 @@ export function cardRoutes(app: FastifyInstance): void {
       description: input.description ?? '',
       color: null,
       dueDate: null,
-      rank: rankForAppend(lastCardRank(app, list.id)),
+      rank: rankForAppend(await lastCardRank(app, list.id)),
       version: 1,
       createdAt: now,
       updatedAt: now,
       createdBy: user.id,
     };
 
-    app.db.insert(cards).values(row).run();
-    const card = loadSerializedCard(app.db, row);
+    await app.db.insert(cards).values(row);
+    const card = await loadSerializedCard(app.db, row);
 
-    logAndBroadcast(app, {
+    await logAndBroadcast(app, {
       boardId: list.boardId,
       actor: actorOf(user),
       type: 'card.created',
@@ -98,28 +99,28 @@ export function cardRoutes(app: FastifyInstance): void {
 
   app.get('/api/cards/:cardId', async (req) => {
     const { cardId } = req.params as { cardId: string };
-    const row = loadCard(app, cardId);
-    requireBoardAccess(app.db, row.boardId, req.user!, 'view');
+    const row = await loadCard(app, cardId);
+    await requireBoardAccess(app.db, row.boardId, req.user!, 'view');
 
-    const list = findList(app, row.listId);
+    const list = await findList(app, row.listId);
     if (!list) throw notFound('List not found');
 
-    const card = loadSerializedCard(app.db, row);
-    return { card, list, comments: getCardComments(app.db, card.id) };
+    const card = await loadSerializedCard(app.db, row);
+    return { card, list, comments: await getCardComments(app.db, card.id) };
   });
 
   app.patch('/api/cards/:cardId', async (req) => {
     const user = req.user!;
     const { cardId } = req.params as { cardId: string };
-    const row = loadCard(app, cardId);
-    requireBoardAccess(app.db, row.boardId, user, 'edit');
+    const row = await loadCard(app, cardId);
+    await requireBoardAccess(app.db, row.boardId, user, 'edit');
 
     const input = updateCardInputSchema.parse(req.body);
     if (input.baseVersion !== row.version) {
-      throw conflict(loadSerializedCard(app.db, row));
+      throw conflict(await loadSerializedCard(app.db, row));
     }
 
-    const updated = app.db
+    const [updated] = await app.db
       .update(cards)
       .set({
         title: input.title ?? row.title,
@@ -130,8 +131,7 @@ export function cardRoutes(app: FastifyInstance): void {
         updatedAt: new Date().toISOString(),
       })
       .where(eq(cards.id, row.id))
-      .returning()
-      .get();
+      .returning();
 
     const changed = [
       ...(input.title !== undefined ? ['title'] : []),
@@ -140,9 +140,9 @@ export function cardRoutes(app: FastifyInstance): void {
       ...(input.dueDate !== undefined ? ['dueDate'] : []),
     ];
 
-    const card = loadSerializedCard(app.db, updated);
+    const card = await loadSerializedCard(app.db, updated);
 
-    logAndBroadcast(app, {
+    await logAndBroadcast(app, {
       boardId: row.boardId,
       actor: actorOf(user),
       type: 'card.updated',
@@ -161,27 +161,27 @@ export function cardRoutes(app: FastifyInstance): void {
   app.post('/api/cards/:cardId/move', async (req) => {
     const user = req.user!;
     const { cardId } = req.params as { cardId: string };
-    const row = loadCard(app, cardId);
-    requireBoardAccess(app.db, row.boardId, user, 'edit');
+    const row = await loadCard(app, cardId);
+    await requireBoardAccess(app.db, row.boardId, user, 'edit');
 
     const input = moveCardInputSchema.parse(req.body);
 
-    const targetList = findList(app, input.toListId);
+    const targetList = await findList(app, input.toListId);
     if (!targetList) throw notFound('Target list not found');
     if (targetList.boardId !== row.boardId) {
       throw badRequest('Cards cannot move across boards');
     }
 
     if (input.baseVersion !== row.version) {
-      throw conflict(loadSerializedCard(app.db, row));
+      throw conflict(await loadSerializedCard(app.db, row));
     }
 
     if (input.prevCardId === row.id || input.nextCardId === row.id) {
       throw badRequest('A card cannot be its own neighbour');
     }
 
-    const prev = input.prevCardId ? findCard(app, input.prevCardId) : undefined;
-    const next = input.nextCardId ? findCard(app, input.nextCardId) : undefined;
+    const prev = input.prevCardId ? await findCard(app, input.prevCardId) : undefined;
+    const next = input.nextCardId ? await findCard(app, input.nextCardId) : undefined;
     if (input.prevCardId && (!prev || prev.listId !== targetList.id)) {
       throw badRequest('Previous card must be in the target list');
     }
@@ -190,9 +190,9 @@ export function cardRoutes(app: FastifyInstance): void {
     }
 
     const rank = rankBetweenOrBadRequest(prev?.rank ?? null, next?.rank ?? null);
-    const fromList = findList(app, row.listId);
+    const fromList = await findList(app, row.listId);
 
-    const updated = app.db
+    const [updated] = await app.db
       .update(cards)
       .set({
         listId: targetList.id,
@@ -201,12 +201,11 @@ export function cardRoutes(app: FastifyInstance): void {
         updatedAt: new Date().toISOString(),
       })
       .where(eq(cards.id, row.id))
-      .returning()
-      .get();
+      .returning();
 
-    const card = loadSerializedCard(app.db, updated);
+    const card = await loadSerializedCard(app.db, updated);
 
-    logAndBroadcast(app, {
+    await logAndBroadcast(app, {
       boardId: row.boardId,
       actor: actorOf(user),
       type: 'card.moved',
@@ -234,12 +233,12 @@ export function cardRoutes(app: FastifyInstance): void {
   app.delete('/api/cards/:cardId', async (req) => {
     const user = req.user!;
     const { cardId } = req.params as { cardId: string };
-    const card = loadCard(app, cardId);
-    requireBoardAccess(app.db, card.boardId, user, 'edit');
+    const card = await loadCard(app, cardId);
+    await requireBoardAccess(app.db, card.boardId, user, 'edit');
 
-    app.db.delete(cards).where(eq(cards.id, card.id)).run();
+    await app.db.delete(cards).where(eq(cards.id, card.id));
 
-    logAndBroadcast(app, {
+    await logAndBroadcast(app, {
       boardId: card.boardId,
       actor: actorOf(user),
       type: 'card.deleted',
@@ -260,14 +259,14 @@ export function cardRoutes(app: FastifyInstance): void {
   app.post('/api/cards/:cardId/comments', async (req, reply) => {
     const user = req.user!;
     const { cardId } = req.params as { cardId: string };
-    const card = loadCard(app, cardId);
-    requireBoardAccess(app.db, card.boardId, user, 'comment');
+    const card = await loadCard(app, cardId);
+    await requireBoardAccess(app.db, card.boardId, user, 'comment');
 
     const input = createCommentInputSchema.parse(req.body);
     const commentId = randomUUID();
     const createdAt = new Date().toISOString();
 
-    app.db
+    await app.db
       .insert(comments)
       .values({
         id: commentId,
@@ -276,8 +275,7 @@ export function cardRoutes(app: FastifyInstance): void {
         authorId: user.id,
         body: input.body,
         createdAt,
-      })
-      .run();
+      });
 
     const comment: Comment = {
       id: commentId,
@@ -289,7 +287,7 @@ export function cardRoutes(app: FastifyInstance): void {
       createdAt,
     };
 
-    logAndBroadcast(app, {
+    await logAndBroadcast(app, {
       boardId: card.boardId,
       actor: actorOf(user),
       type: 'comment.created',
@@ -307,8 +305,8 @@ export function cardRoutes(app: FastifyInstance): void {
 
   app.get('/api/cards/:cardId/comments', async (req) => {
     const { cardId } = req.params as { cardId: string };
-    const card = loadCard(app, cardId);
-    requireBoardAccess(app.db, card.boardId, req.user!, 'view');
-    return { comments: getCardComments(app.db, card.id) };
+    const card = await loadCard(app, cardId);
+    await requireBoardAccess(app.db, card.boardId, req.user!, 'view');
+    return { comments: await getCardComments(app.db, card.id) };
   });
 }

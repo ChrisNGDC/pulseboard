@@ -29,26 +29,33 @@ function actorOf(user: { id: string; displayName: string }): Actor {
   return { id: user.id, displayName: user.displayName };
 }
 
-function lastBoardRank(app: FastifyInstance, workspaceId: string): string | null {
-  const row = app.db
+async function lastBoardRank(
+  app: FastifyInstance,
+  workspaceId: string,
+): Promise<string | null> {
+  const [row] = await app.db
     .select({ rank: boards.rank })
     .from(boards)
     .where(and(eq(boards.workspaceId, workspaceId), isNull(boards.archivedAt)))
     .orderBy(desc(boards.rank))
-    .limit(1)
-    .get();
+    .limit(1);
   return row?.rank ?? null;
 }
 
-function findWorkspace(app: FastifyInstance, workspaceId: string) {
-  return app.db.select().from(workspaces).where(eq(workspaces.id, workspaceId)).get();
+async function findWorkspace(app: FastifyInstance, workspaceId: string) {
+  const [row] = await app.db
+    .select()
+    .from(workspaces)
+    .where(eq(workspaces.id, workspaceId))
+    .limit(1);
+  return row;
 }
 
 export function boardRoutes(app: FastifyInstance): void {
   app.addHook('preHandler', authenticate);
 
   app.get('/api/boards', async (req) => {
-    return { boards: listAccessibleBoards(app.db, req.user!) };
+    return { boards: await listAccessibleBoards(app.db, req.user!) };
   });
 
   app.post('/api/boards', async (req, reply) => {
@@ -57,9 +64,9 @@ export function boardRoutes(app: FastifyInstance): void {
     const now = new Date().toISOString();
 
     let workspaceId = input.workspaceId ?? personalWorkspaceId(user.id);
-    let workspace = findWorkspace(app, workspaceId);
+    let workspace = await findWorkspace(app, workspaceId);
     if (!workspace && !input.workspaceId) {
-      workspace = createPersonalWorkspace(app.db, {
+      workspace = await createPersonalWorkspace(app.db, {
         id: user.id,
         displayName: user.displayName,
         createdAt: now,
@@ -69,7 +76,7 @@ export function boardRoutes(app: FastifyInstance): void {
     if (workspace.archivedAt) throw forbidden('This workspace is archived');
     workspaceId = workspace.id;
 
-    const membership = app.db
+    const [membership] = await app.db
       .select({ role: workspaceMembers.role })
       .from(workspaceMembers)
       .where(
@@ -78,7 +85,7 @@ export function boardRoutes(app: FastifyInstance): void {
           eq(workspaceMembers.userId, user.id),
         ),
       )
-      .get();
+      .limit(1);
     const role = (membership?.role as WorkspaceRole | undefined) ?? null;
     const canCreate =
       role === 'owner' || role === 'admin' || role === 'editor' || isWorkspaceManager(workspace, role, user);
@@ -92,16 +99,18 @@ export function boardRoutes(app: FastifyInstance): void {
       ownerId: user.id,
       workspaceId,
       visibility: input.visibility ?? 'workspace',
-      rank: rankForAppend(lastBoardRank(app, workspaceId)),
+      rank: rankForAppend(await lastBoardRank(app, workspaceId)),
       archivedAt: null,
       createdAt: now,
       updatedAt: now,
     };
 
-    app.db.insert(boards).values(board).run();
-    app.db.insert(boardMembers).values({ boardId: board.id, userId: user.id, addedAt: now }).run();
+    await app.db.insert(boards).values(board);
+    await app.db
+      .insert(boardMembers)
+      .values({ boardId: board.id, userId: user.id, addedAt: now });
 
-    const event = logActivity(app.db, {
+    const event = await logActivity(app.db, {
       boardId: board.id,
       actor: actorOf(user),
       type: 'board.created',
@@ -115,24 +124,24 @@ export function boardRoutes(app: FastifyInstance): void {
   app.get('/api/boards/:boardId', async (req) => {
     const { boardId } = req.params as { boardId: string };
     const user = req.user!;
-    const access = requireBoardAccess(app.db, boardId, user, 'view');
+    const access = await requireBoardAccess(app.db, boardId, user, 'view');
     return getBoardDetail(app.db, boardId, access, user.id);
   });
 
   app.get('/api/boards/:boardId/cards', async (req) => {
     const { boardId } = req.params as { boardId: string };
-    requireBoardAccess(app.db, boardId, req.user!, 'view');
+    await requireBoardAccess(app.db, boardId, req.user!, 'view');
     const query = cardFilterQuerySchema.parse(req.query ?? {});
     const today = query.today ?? todayDateString();
 
-    const cardIds = filterCardIds(app.db, boardId, { ...query, today });
+    const cardIds = await filterCardIds(app.db, boardId, { ...query, today });
     return { cardIds, total: cardIds.length, today };
   });
 
   app.patch('/api/boards/:boardId', async (req) => {
     const user = req.user!;
     const { boardId } = req.params as { boardId: string };
-    const access = requireBoardAccess(app.db, boardId, user, 'manage', {
+    const access = await requireBoardAccess(app.db, boardId, user, 'manage', {
       allowArchivedBoard: true,
     });
     const board = access.board;
@@ -145,7 +154,7 @@ export function boardRoutes(app: FastifyInstance): void {
           ? (board.archivedAt ?? new Date().toISOString())
           : null;
 
-    const updated = app.db
+    const [updated] = await app.db
       .update(boards)
       .set({
         name: input.name ?? board.name,
@@ -154,10 +163,9 @@ export function boardRoutes(app: FastifyInstance): void {
         updatedAt: new Date().toISOString(),
       })
       .where(eq(boards.id, board.id))
-      .returning()
-      .get();
+      .returning();
 
-    const event = logActivity(app.db, {
+    const event = await logActivity(app.db, {
       boardId: board.id,
       actor: actorOf(user),
       type: 'board.renamed',
@@ -177,11 +185,11 @@ export function boardRoutes(app: FastifyInstance): void {
   app.delete('/api/boards/:boardId', async (req) => {
     const user = req.user!;
     const { boardId } = req.params as { boardId: string };
-    const access = requireBoardAccess(app.db, boardId, user, 'manage', {
+    const access = await requireBoardAccess(app.db, boardId, user, 'manage', {
       allowArchivedBoard: true,
     });
 
-    app.db.delete(boards).where(eq(boards.id, access.board.id)).run();
+    await app.db.delete(boards).where(eq(boards.id, access.board.id));
     app.hub.broadcast(access.board.id, { type: 'board.deleted', boardId: access.board.id });
 
     return { ok: true };
@@ -189,12 +197,12 @@ export function boardRoutes(app: FastifyInstance): void {
 
   app.get('/api/boards/:boardId/activity', async (req) => {
     const { boardId } = req.params as { boardId: string };
-    requireBoardAccess(app.db, boardId, req.user!, 'view');
+    await requireBoardAccess(app.db, boardId, req.user!, 'view');
 
     const raw = Number((req.query as { limit?: string } | undefined)?.limit ?? 50);
     const limit = Number.isFinite(raw) ? Math.min(100, Math.max(1, Math.floor(raw))) : 50;
 
-    return { activity: getActivity(app.db, boardId, limit) };
+    return { activity: await getActivity(app.db, boardId, limit) };
   });
 
   /* -------------------------- favourites -------------------------- */
@@ -202,23 +210,21 @@ export function boardRoutes(app: FastifyInstance): void {
   app.put('/api/boards/:boardId/favorite', async (req) => {
     const { boardId } = req.params as { boardId: string };
     const user = req.user!;
-    requireBoardAccess(app.db, boardId, user, 'view');
-    app.db
+    await requireBoardAccess(app.db, boardId, user, 'view');
+    await app.db
       .insert(favorites)
       .values({ userId: user.id, boardId, createdAt: new Date().toISOString() })
-      .onConflictDoNothing()
-      .run();
+      .onConflictDoNothing();
     return { favorite: true };
   });
 
   app.delete('/api/boards/:boardId/favorite', async (req) => {
     const { boardId } = req.params as { boardId: string };
     const user = req.user!;
-    requireBoardAccess(app.db, boardId, user, 'view');
-    app.db
+    await requireBoardAccess(app.db, boardId, user, 'view');
+    await app.db
       .delete(favorites)
-      .where(and(eq(favorites.userId, user.id), eq(favorites.boardId, boardId)))
-      .run();
+      .where(and(eq(favorites.userId, user.id), eq(favorites.boardId, boardId)));
     return { favorite: false };
   });
 
@@ -227,15 +233,15 @@ export function boardRoutes(app: FastifyInstance): void {
   app.post('/api/boards/:boardId/move', async (req) => {
     const user = req.user!;
     const { boardId } = req.params as { boardId: string };
-    const access = requireBoardAccess(app.db, boardId, user, 'manage');
+    const access = await requireBoardAccess(app.db, boardId, user, 'manage');
     const board = access.board;
     const input = moveBoardInputSchema.parse(req.body);
 
-    const target = findWorkspace(app, input.workspaceId);
+    const target = await findWorkspace(app, input.workspaceId);
     if (!target) throw notFound('Target workspace not found');
     if (target.archivedAt) throw badRequest('Target workspace is archived');
 
-    const membership = app.db
+    const [membership] = await app.db
       .select({ role: workspaceMembers.role })
       .from(workspaceMembers)
       .where(
@@ -244,7 +250,7 @@ export function boardRoutes(app: FastifyInstance): void {
           eq(workspaceMembers.userId, user.id),
         ),
       )
-      .get();
+      .limit(1);
     const targetRole = (membership?.role as WorkspaceRole | undefined) ?? null;
     if (
       !(
@@ -261,14 +267,24 @@ export function boardRoutes(app: FastifyInstance): void {
     let next: BoardRow | null = null;
     if (input.prevBoardId) {
       if (input.prevBoardId === board.id) throw badRequest('A board cannot be its own neighbour');
-      prev = app.db.select().from(boards).where(eq(boards.id, input.prevBoardId)).get() ?? null;
+      const [row] = await app.db
+        .select()
+        .from(boards)
+        .where(eq(boards.id, input.prevBoardId))
+        .limit(1);
+      prev = row ?? null;
       if (!prev || prev.workspaceId !== target.id) {
         throw badRequest('Previous board must belong to the target workspace');
       }
     }
     if (input.nextBoardId) {
       if (input.nextBoardId === board.id) throw badRequest('A board cannot be its own neighbour');
-      next = app.db.select().from(boards).where(eq(boards.id, input.nextBoardId)).get() ?? null;
+      const [row] = await app.db
+        .select()
+        .from(boards)
+        .where(eq(boards.id, input.nextBoardId))
+        .limit(1);
+      next = row ?? null;
       if (!next || next.workspaceId !== target.id) {
         throw badRequest('Next board must belong to the target workspace');
       }
@@ -276,12 +292,11 @@ export function boardRoutes(app: FastifyInstance): void {
 
     const rank = rankBetweenOrBadRequest(prev?.rank ?? null, next?.rank ?? null);
 
-    const updated = app.db
+    const [updated] = await app.db
       .update(boards)
       .set({ workspaceId: target.id, rank, updatedAt: new Date().toISOString() })
       .where(eq(boards.id, board.id))
-      .returning()
-      .get();
+      .returning();
 
     return { board: updated };
   });

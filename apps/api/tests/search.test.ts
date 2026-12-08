@@ -20,9 +20,9 @@ afterEach(async () => {
 });
 
 describe('buildFtsQuery', () => {
-  it('quotes and prefix-matches tokens', () => {
-    expect(buildFtsQuery('Offline Queue')).toBe('"offline"* AND "queue"*');
-    expect(buildFtsQuery('  offl ')).toBe('"offl"*');
+  it('lowercases and prefix-matches tokens', () => {
+    expect(buildFtsQuery('Offline Queue')).toBe('offline:* & queue:*');
+    expect(buildFtsQuery('  offl ')).toBe('offl:*');
   });
 
   it('returns null when there is nothing searchable', () => {
@@ -34,9 +34,10 @@ describe('buildFtsQuery', () => {
 
   it('caps tokens and strips quotes', () => {
     expect(buildFtsQuery('a b c d e f g h i j')).toBe(
-      '"a"* AND "b"* AND "c"* AND "d"* AND "e"* AND "f"* AND "g"* AND "h"*',
+      'a:* & b:* & c:* & d:* & e:* & f:* & g:* & h:*',
     );
-    expect(buildFtsQuery('say "hi"')).toBe('"say"* AND "hi"*');
+    expect(buildFtsQuery('say "hi"')).toBe('say:* & hi:*');
+    expect(buildFtsQuery('rock & roll!')).toBe('rock:* & roll:*');
   });
 });
 

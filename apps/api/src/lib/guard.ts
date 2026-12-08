@@ -15,7 +15,7 @@ const PASSWORD_CHANGE_ALLOWLIST = new Set([
 const LAST_SEEN_THROTTLE_MS = 5 * 60 * 1000;
 
 export async function authenticate(req: FastifyRequest): Promise<void> {
-  const user = resolveSession(
+  const user = await resolveSession(
     req.server.db,
     req.cookies[SESSION_COOKIE],
     req.server.sessionSecret,
@@ -35,7 +35,7 @@ export async function authenticate(req: FastifyRequest): Promise<void> {
   const lastSeen = user.lastSeenAt ? Date.parse(user.lastSeenAt) : 0;
   if (!Number.isFinite(lastSeen) || Date.now() - lastSeen > LAST_SEEN_THROTTLE_MS) {
     const now = new Date().toISOString();
-    req.server.db.update(users).set({ lastSeenAt: now }).where(eq(users.id, user.id)).run();
+    await req.server.db.update(users).set({ lastSeenAt: now }).where(eq(users.id, user.id));
     req.user = { ...user, lastSeenAt: now };
   }
 }

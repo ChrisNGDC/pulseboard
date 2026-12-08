@@ -5,28 +5,28 @@ import { appSettings } from '../db/schema';
 
 export const SIGNUP_MODE_KEY = 'signup_mode';
 
-export function getSetting(db: DB, key: string): string | null {
-  const row = db
+export async function getSetting(db: DB, key: string): Promise<string | null> {
+  const [row] = await db
     .select({ value: appSettings.value })
     .from(appSettings)
     .where(eq(appSettings.key, key))
-    .get();
+    .limit(1);
   return row?.value ?? null;
 }
 
-export function setSetting(db: DB, key: string, value: string): void {
+export async function setSetting(db: DB, key: string, value: string): Promise<void> {
   const now = new Date().toISOString();
-  db.insert(appSettings)
+  await db
+    .insert(appSettings)
     .values({ key, value, updatedAt: now })
-    .onConflictDoUpdate({ target: appSettings.key, set: { value, updatedAt: now } })
-    .run();
+    .onConflictDoUpdate({ target: appSettings.key, set: { value, updatedAt: now } });
 }
 
-export function getSignupMode(db: DB): SignupMode {
-  const value = getSetting(db, SIGNUP_MODE_KEY);
+export async function getSignupMode(db: DB): Promise<SignupMode> {
+  const value = await getSetting(db, SIGNUP_MODE_KEY);
   return value === 'invite_only' || value === 'closed' ? value : 'open';
 }
 
-export function setSignupMode(db: DB, mode: SignupMode): void {
-  setSetting(db, SIGNUP_MODE_KEY, mode);
+export async function setSignupMode(db: DB, mode: SignupMode): Promise<void> {
+  await setSetting(db, SIGNUP_MODE_KEY, mode);
 }

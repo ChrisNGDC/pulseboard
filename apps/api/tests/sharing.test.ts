@@ -98,11 +98,10 @@ describe('public board links', () => {
   it('expires public links and hides them when the board or workspace is archived', async () => {
     const { ana, team, board } = await setup();
     const expiring = await shareBoard(ana.cookie, board.id, { expiresInDays: 1 });
-    app.db
+    await app.db
       .update(boardShares)
       .set({ expiresAt: new Date(Date.now() - 60_000).toISOString() })
-      .where(eq(boardShares.boardId, board.id))
-      .run();
+      .where(eq(boardShares.boardId, board.id));
     const expired = await app.inject({
       method: 'GET',
       url: `/api/public/boards/${expiring.share.token}`,

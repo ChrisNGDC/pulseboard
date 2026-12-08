@@ -36,36 +36,38 @@ export function verifySessionCookie(value: string | undefined, secret: string): 
   return token;
 }
 
-export function createSession(db: DB, userId: string, secret: string): string {
+export async function createSession(
+  db: DB,
+  userId: string,
+  secret: string,
+): Promise<string> {
   const token = randomBytes(32).toString('base64url');
   const now = new Date();
   const expiresAt = new Date(now.getTime() + SESSION_TTL_MS);
 
   // Opportunistic cleanup of expired sessions.
-  db.delete(sessions).where(lt(sessions.expiresAt, now.toISOString())).run();
+  await db.delete(sessions).where(lt(sessions.expiresAt, now.toISOString()));
 
-  db.insert(sessions)
-    .values({
-      id: sha256Hex(token),
-      userId,
-      createdAt: now.toISOString(),
-      expiresAt: expiresAt.toISOString(),
-    })
-    .run();
+  await db.insert(sessions).values({
+    id: sha256Hex(token),
+    userId,
+    createdAt: now.toISOString(),
+    expiresAt: expiresAt.toISOString(),
+  });
 
   return signSessionToken(token, secret);
 }
 
-export function resolveSession(
+export async function resolveSession(
   db: DB,
   cookieValue: string | undefined,
   secret: string,
-): User | null {
+): Promise<User | null> {
   const token = verifySessionCookie(cookieValue, secret);
   if (!token) return null;
 
   const now = new Date().toISOString();
-  const row = db
+  const [row] = await db
     .select({
       id: users.id,
       username: users.username,
@@ -81,7 +83,7 @@ export function resolveSession(
     .from(sessions)
     .innerJoin(users, eq(users.id, sessions.userId))
     .where(and(eq(sessions.id, sha256Hex(token)), gt(sessions.expiresAt, now)))
-    .get();
+    .limit(1);
 
   if (!row || !row.isActive) return null;
   return {
@@ -90,10 +92,14 @@ export function resolveSession(
   };
 }
 
-export function destroySession(db: DB, cookieValue: string | undefined, secret: string): void {
+export async function destroySession(
+  db: DB,
+  cookieValue: string | undefined,
+  secret: string,
+): Promise<void> {
   const token = verifySessionCookie(cookieValue, secret);
   if (!token) return;
-  db.delete(sessions).where(eq(sessions.id, sha256Hex(token))).run();
+  await db.delete(sessions).where(eq(sessions.id, sha256Hex(token)));
 }
 
 /** Minimal Cookie header parser (used during the WebSocket upgrade). */

@@ -84,14 +84,11 @@ describe('home feeds, favorites and global search', () => {
       headers: { cookie: ben.cookie },
     });
     expect(unfavorite.statusCode).toBe(200);
-    expect(
-      app.db
-        .select()
-        .from(favorites)
-        .where(eq(favorites.boardId, first.id))
-        .all()
-        .some((row) => row.userId === ben.user.id),
-    ).toBe(false);
+    const favoriteRows = await app.db
+      .select()
+      .from(favorites)
+      .where(eq(favorites.boardId, first.id));
+    expect(favoriteRows.some((row: { userId: string }) => row.userId === ben.user.id)).toBe(false);
 
     // Favorites are per-user and cannot be added for an inaccessible board.
     const outsider = await createBoard(app, ben.cookie, 'Ben private home');

@@ -114,11 +114,11 @@ describe('workspace invites', () => {
       workspaces.json().workspaces.find((row: { id: string }) => row.id === team.id).role,
     ).toBe('commenter');
 
-    const after = app.db
+    const [after] = await app.db
       .select()
       .from(invites)
       .where(eq(invites.id, invite.invite.id))
-      .get();
+      .limit(1);
     expect(after?.status).toBe('accepted');
     expect(after?.usedCount).toBe(1);
 
@@ -224,11 +224,10 @@ describe('workspace invites', () => {
       role: 'editor',
       expiresInDays: 1,
     });
-    app.db
+    await app.db
       .update(invites)
       .set({ expiresAt: new Date(Date.now() - 60_000).toISOString() })
-      .where(eq(invites.id, expiring.invite.id))
-      .run();
+      .where(eq(invites.id, expiring.invite.id));
     const expiredPreview = await app.inject({
       method: 'GET',
       url: `/api/invites/${expiring.invite.token}/preview`,

@@ -88,10 +88,9 @@ describe('realtime websocket', () => {
     const bob = await registerUser(instance, 'bob', 'Bob');
     const board = await createBoard(instance, alice.cookie, 'Realtime');
 
-    instance.db
+    await instance.db
       .insert(boardMembers)
-      .values({ boardId: board.id, userId: bob.user.id, addedAt: new Date().toISOString() })
-      .run();
+      .values({ boardId: board.id, userId: bob.user.id, addedAt: new Date().toISOString() });
 
     const port = await listenPort(instance);
 
@@ -185,10 +184,9 @@ describe('realtime websocket', () => {
     const alice = await registerUser(instance, 'alice', 'Alice');
     const bob = await registerUser(instance, 'bob', 'Bob');
     const board = await createBoard(instance, alice.cookie, 'Presence');
-    instance.db
+    await instance.db
       .insert(boardMembers)
-      .values({ boardId: board.id, userId: bob.user.id, addedAt: new Date().toISOString() })
-      .run();
+      .values({ boardId: board.id, userId: bob.user.id, addedAt: new Date().toISOString() });
     const list = await createList(instance, alice.cookie, board.id, 'Todo');
     const card = await createCard(instance, alice.cookie, list.id, 'Edit me');
 

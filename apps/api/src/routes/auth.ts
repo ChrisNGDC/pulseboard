@@ -50,14 +50,15 @@ function setSessionCookie(reply: FastifyReply, value: string): void {
   reply.setCookie(SESSION_COOKIE, value, {
     path: '/',
     httpOnly: true,
+    secure: reply.server.config.cookieSecure,
     sameSite: 'lax',
     maxAge: Math.floor(SESSION_TTL_MS / 1000),
   });
 }
 
-function configFor(app: FastifyInstance): AuthConfig {
-  const signupMode = getSignupMode(app.db);
-  const needsBootstrap = countUsers(app.db) === 0;
+async function configFor(app: FastifyInstance): Promise<AuthConfig> {
+  const signupMode = await getSignupMode(app.db);
+  const needsBootstrap = (await countUsers(app.db)) === 0;
   return {
     signupMode,
     registrationOpen: needsBootstrap || signupMode !== 'closed',
@@ -73,27 +74,37 @@ export function authRoutes(app: FastifyInstance): void {
     const username = input.username.toLowerCase();
     const email = input.email ? input.email.toLowerCase() : null;
 
-    const existing = app.db.select().from(users).where(eq(users.username, username)).get();
+    const [existing] = await app.db
+      .select()
+      .from(users)
+      .where(eq(users.username, username))
+      .limit(1);
     if (existing) {
       throw new HttpError(409, 'username_taken', 'That username is already taken');
     }
     if (email) {
-      const emailTaken = app.db.select().from(users).where(eq(users.email, email)).get();
+      const [emailTaken] = await app.db
+        .select()
+        .from(users)
+        .where(eq(users.email, email))
+        .limit(1);
       if (emailTaken) {
         throw new HttpError(409, 'email_taken', 'That email is already registered');
       }
     }
 
-    const isFirstUser = countUsers(app.db) === 0;
-    const signupMode = getSignupMode(app.db);
+    const isFirstUser = (await countUsers(app.db)) === 0;
+    const signupMode = await getSignupMode(app.db);
 
     if (!isFirstUser) {
       if (signupMode === 'closed') {
         throw forbidden('Registration is closed on this instance');
       }
       if (signupMode === 'invite_only') {
-        const tokenInvite = input.inviteToken ? findInviteByToken(app.db, input.inviteToken) : null;
-        const emailInvites = email ? pendingInvitesForEmail(app.db, email) : [];
+        const tokenInvite = input.inviteToken
+          ? await findInviteByToken(app.db, input.inviteToken)
+          : null;
+        const emailInvites = email ? await pendingInvitesForEmail(app.db, email) : [];
         if (!tokenInvite && emailInvites.length === 0) {
           throw forbidden('An invite is required to register');
         }
@@ -102,7 +113,9 @@ export function authRoutes(app: FastifyInstance): void {
 
     // Validate the explicit token before creating the account so a bad link
     // never leaves a half-applied registration behind.
-    const tokenInvite = input.inviteToken ? findInviteByToken(app.db, input.inviteToken) : null;
+    const tokenInvite = input.inviteToken
+      ? await findInviteByToken(app.db, input.inviteToken)
+      : null;
     if (input.inviteToken && !tokenInvite) throw badRequest('That invite link is not valid');
     if (tokenInvite && !inviteIsUsable(tokenInvite)) {
       throw badRequest('That invite has expired or been used up');
@@ -126,19 +139,19 @@ export function authRoutes(app: FastifyInstance): void {
       createdAt: now,
     };
 
-    app.db.insert(users).values(row).run();
-    createPersonalWorkspace(app.db, {
+    await app.db.insert(users).values(row);
+    await createPersonalWorkspace(app.db, {
       id: row.id,
       displayName: row.displayName,
       createdAt: now,
     });
 
-    if (email) autoAcceptPendingInvites(app.db, { id: row.id, email });
+    if (email) await autoAcceptPendingInvites(app.db, { id: row.id, email });
     if (tokenInvite) {
-      acceptInvite(app.db, tokenInvite, { id: row.id, email });
+      await acceptInvite(app.db, tokenInvite, { id: row.id, email });
     }
 
-    const cookieValue = createSession(app.db, row.id, app.sessionSecret);
+    const cookieValue = await createSession(app.db, row.id, app.sessionSecret);
     setSessionCookie(reply, cookieValue);
 
     return reply.code(201).send({ user: toPublicUser(row) });
@@ -146,11 +159,11 @@ export function authRoutes(app: FastifyInstance): void {
 
   app.post('/api/auth/login', async (req, reply) => {
     const input = loginInputSchema.parse(req.body);
-    const row = app.db
+    const [row] = await app.db
       .select()
       .from(users)
       .where(eq(users.username, input.username.toLowerCase()))
-      .get();
+      .limit(1);
 
     if (!row || !verifyPassword(input.password, row.passwordHash)) {
       throw new HttpError(401, 'invalid_credentials', 'Incorrect username or password');
@@ -160,16 +173,16 @@ export function authRoutes(app: FastifyInstance): void {
     }
 
     const now = new Date().toISOString();
-    app.db.update(users).set({ lastSeenAt: now }).where(eq(users.id, row.id)).run();
+    await app.db.update(users).set({ lastSeenAt: now }).where(eq(users.id, row.id));
 
-    const cookieValue = createSession(app.db, row.id, app.sessionSecret);
+    const cookieValue = await createSession(app.db, row.id, app.sessionSecret);
     setSessionCookie(reply, cookieValue);
 
     return { user: toPublicUser({ ...row, lastSeenAt: now }) };
   });
 
   app.post('/api/auth/logout', async (req, reply) => {
-    destroySession(app.db, req.cookies[SESSION_COOKIE], app.sessionSecret);
+    await destroySession(app.db, req.cookies[SESSION_COOKIE], app.sessionSecret);
     reply.clearCookie(SESSION_COOKIE, { path: '/' });
     return { ok: true };
   });
@@ -182,7 +195,7 @@ export function authRoutes(app: FastifyInstance): void {
     const user = req.user!;
     const input = changePasswordInputSchema.parse(req.body);
 
-    const row = app.db.select().from(users).where(eq(users.id, user.id)).get();
+    const [row] = await app.db.select().from(users).where(eq(users.id, user.id)).limit(1);
     if (!row) throw unauthorized();
     if (!verifyPassword(input.currentPassword, row.passwordHash)) {
       throw unauthorized('Your current password is incorrect');
@@ -191,7 +204,7 @@ export function authRoutes(app: FastifyInstance): void {
       throw badRequest('Pick a password different from your current one');
     }
 
-    const updated = app.db
+    const [updated] = await app.db
       .update(users)
       .set({
         passwordHash: hashPassword(input.newPassword),
@@ -199,11 +212,8 @@ export function authRoutes(app: FastifyInstance): void {
         lastSeenAt: new Date().toISOString(),
       })
       .where(eq(users.id, user.id))
-      .returning()
-      .get();
+      .returning();
 
     return { user: toPublicUser(updated) };
   });
-
 }
-

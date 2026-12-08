@@ -6,29 +6,46 @@ import { parseCookieHeader, resolveSession, SESSION_COOKIE } from '../lib/sessio
 const WS_OPEN = 1;
 
 export function realtimeRoutes(app: FastifyInstance): void {
+  // Kept synchronous on purpose: the message listener must be attached before
+  // the first client frame arrives. Session lookup is awaited per message.
   app.get('/ws', { websocket: true }, (socket, req) => {
     const cookies = parseCookieHeader(req.headers.cookie);
-    const user = resolveSession(app.db, cookies[SESSION_COOKIE], app.sessionSecret);
-
-    if (!user) {
-      if (socket.readyState === WS_OPEN) {
-        socket.send(
-          JSON.stringify({
-            type: 'error',
-            message: 'Not authenticated',
-            code: 'unauthorized',
-          } satisfies ServerMessage),
-        );
-      }
-      socket.close(4401, 'Unauthorized');
-      return;
-    }
+    const userPromise = resolveSession(app.db, cookies[SESSION_COOKIE], app.sessionSecret);
+    let authFailed = false;
 
     const send = (message: ServerMessage) => {
       if (socket.readyState === WS_OPEN) socket.send(JSON.stringify(message));
     };
 
     socket.on('message', (raw) => {
+      handleMessage(raw).catch(() => {
+        send({ type: 'error', message: 'Message could not be processed', code: 'internal' });
+      });
+    });
+
+    // Reject quietly-connected sockets as soon as the session lookup finishes.
+    userPromise
+      .then((user) => {
+        if (user || authFailed) return;
+        authFailed = true;
+        send({ type: 'error', message: 'Not authenticated', code: 'unauthorized' });
+        socket.close(4401, 'Unauthorized');
+      })
+      .catch(() => {
+        socket.close(1011, 'Session lookup failed');
+      });
+
+    async function handleMessage(raw: unknown): Promise<void> {
+      const user = await userPromise;
+      if (!user) {
+        if (!authFailed) {
+          authFailed = true;
+          send({ type: 'error', message: 'Not authenticated', code: 'unauthorized' });
+          socket.close(4401, 'Unauthorized');
+        }
+        return;
+      }
+
       let parsed: unknown;
       try {
         parsed = JSON.parse(String(raw));
@@ -103,7 +120,7 @@ export function realtimeRoutes(app: FastifyInstance): void {
           return;
         }
 
-        const board = getBoardForUser(app.db, message.boardId, user);
+        const board = await getBoardForUser(app.db, message.boardId, user);
         if (!board) {
           send({
             type: 'error',
@@ -119,7 +136,7 @@ export function realtimeRoutes(app: FastifyInstance): void {
       }
 
       send({ type: 'error', message: 'Unknown message type', code: 'bad_message' });
-    });
+    }
 
     const keepAlive = setInterval(() => {
       if (socket.readyState === WS_OPEN) socket.ping();

@@ -1,10 +1,5 @@
 import { and, asc, eq, inArray } from 'drizzle-orm';
-import type {
-  Card,
-  CardAssignee,
-  ChecklistItem,
-  Label,
-} from '@pulseboard/shared';
+import type { Card, CardAssignee, ChecklistItem, Label } from '@pulseboard/shared';
 import type { DB } from '../db/client';
 import {
   cardAssignees,
@@ -29,16 +24,16 @@ const emptyRelations = (): CardRelations => ({ assignees: [], labels: [], checkl
  * Load assignees, labels and checklist items for a set of cards in three
  * queries total (rather than N queries per card).
  */
-export function loadCardRelations(
+export async function loadCardRelations(
   db: DB,
   boardId: string,
   cardIds: string[],
-): Map<string, CardRelations> {
+): Promise<Map<string, CardRelations>> {
   const result = new Map<string, CardRelations>();
   for (const id of cardIds) result.set(id, emptyRelations());
   if (cardIds.length === 0) return result;
 
-  const labelRows = db
+  const labelRows = await db
     .select({
       cardId: cardLabels.cardId,
       id: labels.id,
@@ -50,15 +45,14 @@ export function loadCardRelations(
     .from(cardLabels)
     .innerJoin(labels, eq(labels.id, cardLabels.labelId))
     .where(and(inArray(cardLabels.cardId, cardIds), eq(labels.boardId, boardId)))
-    .orderBy(asc(labels.name))
-    .all();
+    .orderBy(asc(labels.name));
 
   for (const row of labelRows) {
     const { cardId, ...label } = row;
     result.get(cardId)?.labels.push(label);
   }
 
-  const assigneeRows = db
+  const assigneeRows = await db
     .select({
       cardId: cardAssignees.cardId,
       id: users.id,
@@ -67,20 +61,18 @@ export function loadCardRelations(
     .from(cardAssignees)
     .innerJoin(users, eq(users.id, cardAssignees.userId))
     .where(inArray(cardAssignees.cardId, cardIds))
-    .orderBy(asc(users.displayName))
-    .all();
+    .orderBy(asc(users.displayName));
 
   for (const row of assigneeRows) {
     const { cardId, ...assignee } = row;
     result.get(cardId)?.assignees.push(assignee);
   }
 
-  const checklistRows = db
+  const checklistRows = await db
     .select()
     .from(checklistItems)
     .where(inArray(checklistItems.cardId, cardIds))
-    .orderBy(asc(checklistItems.rank))
-    .all();
+    .orderBy(asc(checklistItems.rank));
 
   for (const item of checklistRows) {
     result.get(item.cardId)?.checklist.push(item);
@@ -101,8 +93,12 @@ export function serializeCard(row: CardRow, relations?: CardRelations): Card {
   };
 }
 
-export function serializeBoardCards(db: DB, boardId: string, rows: CardRow[]): Card[] {
-  const relations = loadCardRelations(
+export async function serializeBoardCards(
+  db: DB,
+  boardId: string,
+  rows: CardRow[],
+): Promise<Card[]> {
+  const relations = await loadCardRelations(
     db,
     boardId,
     rows.map((row) => row.id),
@@ -110,22 +106,24 @@ export function serializeBoardCards(db: DB, boardId: string, rows: CardRow[]): C
   return rows.map((row) => serializeCard(row, relations.get(row.id)));
 }
 
-export function findSerializedCard(db: DB, cardId: string): Card | undefined {
-  const row = db.select().from(cards).where(eq(cards.id, cardId)).get();
+export async function findSerializedCard(
+  db: DB,
+  cardId: string,
+): Promise<Card | undefined> {
+  const [row] = await db.select().from(cards).where(eq(cards.id, cardId)).limit(1);
   if (!row) return undefined;
   return loadSerializedCard(db, row);
 }
 
-export function loadSerializedCard(db: DB, row: CardRow): Card {
-  const relations = loadCardRelations(db, row.boardId, [row.id]);
+export async function loadSerializedCard(db: DB, row: CardRow): Promise<Card> {
+  const relations = await loadCardRelations(db, row.boardId, [row.id]);
   return serializeCard(row, relations.get(row.id));
 }
 
-export function getBoardLabels(db: DB, boardId: string): Label[] {
+export async function getBoardLabels(db: DB, boardId: string): Promise<Label[]> {
   return db
     .select()
     .from(labels)
     .where(eq(labels.boardId, boardId))
-    .orderBy(asc(labels.createdAt), asc(labels.name))
-    .all();
+    .orderBy(asc(labels.createdAt), asc(labels.name));
 }

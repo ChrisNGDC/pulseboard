@@ -294,9 +294,14 @@ describe('global administration', () => {
     });
     expect(transfer.statusCode).toBe(200);
 
-    const owner = app.db.select().from(users).where(eq(users.id, admin.user.id)).get();
+    const [owner] = await app.db
+      .select()
+      .from(users)
+      .where(eq(users.id, admin.user.id))
+      .limit(1);
     expect(owner).toBeTruthy();
-    expect(app.db.select().from(users).where(eq(users.id, ben.user.id)).get()).toBeUndefined();
+    const [gone] = await app.db.select().from(users).where(eq(users.id, ben.user.id)).limit(1);
+    expect(gone).toBeUndefined();
 
     const transferred = await app.inject({
       method: 'GET',

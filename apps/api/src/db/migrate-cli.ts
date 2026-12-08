@@ -1,10 +1,21 @@
-import path from 'node:path';
-import { createDb } from './client';
+import { createDb, closeDb } from './client';
+import { migrateWithLock } from './migrate';
 
-const dbPath = process.env.DB_PATH ?? path.resolve(process.cwd(), 'data/pulseboard.db');
-const { db, sqlite } = createDb(dbPath);
+const url = process.env.DIRECT_DATABASE_URL ?? process.env.DATABASE_URL;
 
-// eslint-disable-next-line no-console
-console.log(`Migrations applied to ${dbPath}`);
-void db;
-sqlite.close();
+if (!url) {
+  console.error('DATABASE_URL (or DIRECT_DATABASE_URL) is required to run migrations.');
+  process.exit(1);
+}
+
+const handle = createDb(url, { applicationName: 'pulseboard-migrate' });
+
+try {
+  await migrateWithLock(handle.pool);
+  console.log('Migrations applied.');
+} catch (error) {
+  console.error('Migration failed:', error instanceof Error ? error.message : error);
+  process.exitCode = 1;
+} finally {
+  await closeDb(handle);
+}

@@ -1,26 +1,12 @@
 {
   "version": "7",
-  "dialect": "sqlite",
+  "dialect": "postgresql",
   "entries": [
     {
       "idx": 0,
-      "version": "6",
-      "when": 1796412881894,
-      "tag": "0000_strange_agent_brand",
-      "breakpoints": true
-    },
-    {
-      "idx": 1,
-      "version": "6",
-      "when": 1796415079966,
-      "tag": "0001_flat_maggott",
-      "breakpoints": true
-    },
-    {
-      "idx": 2,
-      "version": "6",
-      "when": 1796483105940,
-      "tag": "0002_woozy_susan_delgado",
+      "version": "7",
+      "when": 1796749332426,
+      "tag": "0000_pg_baseline",
       "breakpoints": true
     }
   ]
