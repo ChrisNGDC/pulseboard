@@ -146,8 +146,8 @@ export default function LoginPage() {
             .
           </h1>
           <p className="mt-4 max-w-md text-[15px] leading-relaxed text-slate-400">
-            Realtime columns, live presence and versioned cards â€” running entirely on your
-            machine with SQLite and WebSockets.
+            Realtime columns, live presence and versioned cards — self-hosted with
+            Postgres and WebSockets.
           </p>
 
           <div className="mt-10">
@@ -203,7 +203,7 @@ export default function LoginPage() {
             <p className="mt-1 text-sm text-slate-400">
               {mode === 'login'
                 ? 'Sign in to pick up where the team left off.'
-                : 'Create a local account â€” no email or password reset needed.'}
+                : 'Create a local account — no email or password reset needed.'}
             </p>
 
             {config && !config.registrationOpen && mode === 'register' && !inviteToken ? (

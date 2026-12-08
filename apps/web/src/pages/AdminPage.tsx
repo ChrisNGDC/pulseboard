@@ -239,7 +239,7 @@ export default function AdminPage() {
         { label: 'Workspaces', value: String(stats.workspaces), hint: 'all tenants', icon: BoardIcon },
         { label: 'Boards', value: String(stats.boards), hint: 'across workspaces', icon: BoardIcon },
         { label: 'Cards', value: String(stats.cards), hint: 'total', icon: CheckIcon },
-        { label: 'Database', value: formatBytes(stats.databaseBytes), hint: 'SQLite file', icon: ShieldIcon },
+        { label: 'Database', value: formatBytes(stats.databaseBytes), hint: 'Postgres database', icon: ShieldIcon },
         { label: 'Uptime', value: formatUptime(stats.uptimeSeconds), hint: 'since restart', icon: ClockIcon },
       ]
     : [];
