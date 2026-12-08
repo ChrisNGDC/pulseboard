@@ -13,6 +13,13 @@ export function realtimeRoutes(app: FastifyInstance): void {
     const userPromise = resolveSession(app.db, cookies[SESSION_COOKIE], app.sessionSecret);
     let authFailed = false;
 
+    // Per-socket budget: 40 frames per rolling 10 second window.
+    const RATE_WINDOW_MS = 10_000;
+    const RATE_MAX = 40;
+    let windowStartedAt = Date.now();
+    let windowCount = 0;
+    let rateWarned = false;
+
     const send = (message: ServerMessage) => {
       if (socket.readyState === WS_OPEN) socket.send(JSON.stringify(message));
     };
@@ -28,14 +35,31 @@ export function realtimeRoutes(app: FastifyInstance): void {
       .then((user) => {
         if (user || authFailed) return;
         authFailed = true;
+        req.log.warn({ ip: req.ip }, 'WebSocket authentication failed');
         send({ type: 'error', message: 'Not authenticated', code: 'unauthorized' });
         socket.close(4401, 'Unauthorized');
       })
       .catch(() => {
+        req.log.warn('WebSocket session lookup failed');
         socket.close(1011, 'Session lookup failed');
       });
 
     async function handleMessage(raw: unknown): Promise<void> {
+      const now = Date.now();
+      if (now - windowStartedAt >= RATE_WINDOW_MS) {
+        windowStartedAt = now;
+        windowCount = 0;
+        rateWarned = false;
+      }
+      windowCount += 1;
+      if (windowCount > RATE_MAX) {
+        if (!rateWarned) {
+          rateWarned = true;
+          send({ type: 'error', message: 'Too many messages', code: 'rate_limited' });
+        }
+        return;
+      }
+
       const user = await userPromise;
       if (!user) {
         if (!authFailed) {
@@ -78,8 +102,12 @@ export function realtimeRoutes(app: FastifyInstance): void {
       }
 
       if (message.type === 'presence.editing') {
-        if (typeof message.boardId !== 'string' || !message.boardId) {
-          send({ type: 'error', message: 'boardId is required', code: 'bad_message' });
+        if (
+          typeof message.boardId !== 'string' ||
+          !message.boardId ||
+          message.boardId.length > 100
+        ) {
+          send({ type: 'error', message: 'boardId is invalid', code: 'bad_message' });
           return;
         }
         const cardId = message.cardId;
@@ -92,8 +120,12 @@ export function realtimeRoutes(app: FastifyInstance): void {
       }
 
       if (message.type === 'presence.cursor') {
-        if (typeof message.boardId !== 'string' || !message.boardId) {
-          send({ type: 'error', message: 'boardId is required', code: 'bad_message' });
+        if (
+          typeof message.boardId !== 'string' ||
+          !message.boardId ||
+          message.boardId.length > 100
+        ) {
+          send({ type: 'error', message: 'boardId is invalid', code: 'bad_message' });
           return;
         }
         const { x, y } = message;
@@ -115,8 +147,12 @@ export function realtimeRoutes(app: FastifyInstance): void {
       }
 
       if (message.type === 'subscribe') {
-        if (typeof message.boardId !== 'string' || !message.boardId) {
-          send({ type: 'error', message: 'boardId is required', code: 'bad_message' });
+        if (
+          typeof message.boardId !== 'string' ||
+          !message.boardId ||
+          message.boardId.length > 100
+        ) {
+          send({ type: 'error', message: 'boardId is invalid', code: 'bad_message' });
           return;
         }
 

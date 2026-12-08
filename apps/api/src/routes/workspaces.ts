@@ -140,7 +140,10 @@ function makeToken(): string {
 
 /** Public invite preview (no auth): safe subset for the accept screen. */
 export function invitePreviewRoutes(app: FastifyInstance): void {
-  app.get('/api/invites/:token/preview', async (req) => {
+  app.get(
+    '/api/invites/:token/preview',
+    { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } },
+    async (req) => {
     const { token } = req.params as { token: string };
     const invite = await requireInviteByToken(app.db, token);
     const [workspace] = await app.db

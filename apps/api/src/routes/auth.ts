@@ -69,7 +69,10 @@ async function configFor(app: FastifyInstance): Promise<AuthConfig> {
 export function authRoutes(app: FastifyInstance): void {
   app.get('/api/auth/config', async () => configFor(app));
 
-  app.post('/api/auth/register', async (req, reply) => {
+  app.post(
+    '/api/auth/register',
+    { config: { rateLimit: { max: 5, timeWindow: '1 hour' } } },
+    async (req, reply) => {
     const input = registerInputSchema.parse(req.body);
     const username = input.username.toLowerCase();
     const email = input.email ? input.email.toLowerCase() : null;
@@ -154,10 +157,14 @@ export function authRoutes(app: FastifyInstance): void {
     const cookieValue = await createSession(app.db, row.id, app.sessionSecret);
     setSessionCookie(reply, cookieValue);
 
-    return reply.code(201).send({ user: toPublicUser(row) });
-  });
+      return reply.code(201).send({ user: toPublicUser(row) });
+    },
+  );
 
-  app.post('/api/auth/login', async (req, reply) => {
+  app.post(
+    '/api/auth/login',
+    { config: { rateLimit: { max: 10, timeWindow: '10 minutes' } } },
+    async (req, reply) => {
     const input = loginInputSchema.parse(req.body);
     const [row] = await app.db
       .select()
@@ -166,6 +173,7 @@ export function authRoutes(app: FastifyInstance): void {
       .limit(1);
 
     if (!row || !verifyPassword(input.password, row.passwordHash)) {
+      req.log.warn({ username: input.username, ip: req.ip }, 'Failed login attempt');
       throw new HttpError(401, 'invalid_credentials', 'Incorrect username or password');
     }
     if (!row.isActive) {
@@ -178,12 +186,18 @@ export function authRoutes(app: FastifyInstance): void {
     const cookieValue = await createSession(app.db, row.id, app.sessionSecret);
     setSessionCookie(reply, cookieValue);
 
-    return { user: toPublicUser({ ...row, lastSeenAt: now }) };
-  });
+      return { user: toPublicUser({ ...row, lastSeenAt: now }) };
+    },
+  );
 
   app.post('/api/auth/logout', async (req, reply) => {
     await destroySession(app.db, req.cookies[SESSION_COOKIE], app.sessionSecret);
-    reply.clearCookie(SESSION_COOKIE, { path: '/' });
+    reply.clearCookie(SESSION_COOKIE, {
+      path: '/',
+      httpOnly: true,
+      secure: reply.server.config.cookieSecure,
+      sameSite: 'lax',
+    });
     return { ok: true };
   });
 
@@ -191,7 +205,10 @@ export function authRoutes(app: FastifyInstance): void {
     return { user: req.user };
   });
 
-  app.post('/api/auth/change-password', { preHandler: authenticate }, async (req) => {
+  app.post(
+    '/api/auth/change-password',
+    { preHandler: authenticate, config: { rateLimit: { max: 5, timeWindow: '15 minutes' } } },
+    async (req) => {
     const user = req.user!;
     const input = changePasswordInputSchema.parse(req.body);
 

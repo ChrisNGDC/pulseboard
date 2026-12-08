@@ -97,7 +97,10 @@ export function boardShareRoutes(app: FastifyInstance): void {
 }
 
 export function publicBoardRoutes(app: FastifyInstance): void {
-  app.get('/api/public/boards/:token', async (req) => {
+  app.get(
+    '/api/public/boards/:token',
+    { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } },
+    async (req) => {
     const { token } = req.params as { token: string };
     const [share] = await app.db
       .select()

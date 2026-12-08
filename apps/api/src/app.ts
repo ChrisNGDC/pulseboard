@@ -3,8 +3,8 @@ import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
+import path from 'node:path';
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
-import { sql } from 'drizzle-orm';
 import { ZodError } from 'zod';
 import { loadConfig, type AppConfig } from './config';
 import { createDb, type DbHandle } from './db/client';
@@ -82,7 +82,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
 
   await app.register(cookie);
   await app.register(websocket, {
-    options: { maxPayload: 64 * 1024 },
+    options: {
+      maxPayload: 16 * 1024,
+      verifyClient: (info, next) => {
+        if (!config.publicOrigin || !info.origin) return next(true);
+        if (info.origin === config.publicOrigin) return next(true);
+        next(false, 403, 'Forbidden origin');
+      },
+    },
   });
   await app.register(helmet, {
     global: true,
@@ -98,20 +105,27 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
         frameAncestors: ["'none'"],
         baseUri: ["'self'"],
         formAction: ["'self'"],
+        // HSTS handles upgrades in production; forcing upgrade breaks local
+        // production-mode runs served over http://127.0.0.1.
+        upgradeInsecureRequests: null,
       },
     },
     hsts: config.isProduction
       ? { maxAge: 15_552_000, includeSubDomains: true, preload: false }
       : false,
     crossOriginEmbedderPolicy: false,
+    xFrameOptions: { action: 'deny' },
+    referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
   });
 
-  await app.register(rateLimit, {
-    global: true,
-    max: config.rateLimitMax,
-    timeWindow: config.rateLimitWindow,
-    allowList: (req) => req.url === '/healthz' || req.url === '/api/health',
-  });
+  if (config.rateLimitEnabled) {
+    await app.register(rateLimit, {
+      global: true,
+      max: config.rateLimitMax,
+      timeWindow: config.rateLimitWindow,
+      allowList: (req) => req.url === '/healthz' || req.url === '/api/health',
+    });
+  }
 
   // Reject cross-origin state-changing requests when a public origin is known.
   app.addHook('onRequest', async (req, reply) => {
@@ -120,10 +134,17 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
     const origin = req.headers.origin;
     if (!origin) return;
     if (origin !== config.publicOrigin) {
+      req.log.warn({ origin, ip: req.ip }, 'Rejected cross-origin request');
       return reply.code(403).send({
         error: 'forbidden_origin',
         message: 'Cross-origin requests are not allowed',
       });
+    }
+  });
+
+  app.addHook('onResponse', async (request, reply) => {
+    if (reply.statusCode === 429) {
+      request.log.warn({ ip: request.ip, url: request.url }, 'Rate limit exceeded');
     }
   });
 
@@ -164,15 +185,32 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
     });
   });
 
-  const health = async (_request: unknown, reply: { code: (status: number) => { send: (body: unknown) => unknown } }) => {
+  const health = async (
+    _request: unknown,
+    reply: { code: (status: number) => { send: (body: unknown) => unknown } },
+  ) => {
+    const startedAt = process.uptime();
     try {
-      await handle.db.execute(sql`SELECT 1`);
-      return { ok: true, service: 'pulseboard-api' };
+      await Promise.race([
+        handle.pool.query('SELECT 1'),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('health probe timed out')), 2_000).unref(),
+        ),
+      ]);
+      return {
+        ok: true,
+        service: 'pulseboard-api',
+        version: process.env.npm_package_version ?? '0.1.0',
+        uptimeSeconds: Math.round(startedAt),
+        db: 'up',
+      };
     } catch {
       return reply.code(503).send({
         ok: false,
         service: 'pulseboard-api',
-        error: 'database_unavailable',
+        version: process.env.npm_package_version ?? '0.1.0',
+        uptimeSeconds: Math.round(startedAt),
+        db: 'down',
       });
     }
   };
@@ -198,11 +236,23 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
   await app.register(async (scope) => realtimeRoutes(scope));
 
   if (config.spaDir) {
+    const assetsDir = `${path.sep}assets${path.sep}`;
     await app.register(fastifyStatic, {
       root: config.spaDir,
       wildcard: true,
       index: ['index.html'],
-      maxAge: config.isProduction ? '1h' : 0,
+      maxAge: 0,
+      setHeaders: (res, filePath) => {
+        if (filePath.includes(assetsDir)) {
+          res.header(
+            'Cache-Control',
+            config.isProduction ? 'public, max-age=31536000, immutable' : 'no-cache',
+          );
+        } else {
+          // index.html must always be revalidated so deploys roll out cleanly.
+          res.header('Cache-Control', 'no-store');
+        }
+      },
     });
   }
 
