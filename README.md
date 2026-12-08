@@ -1,27 +1,33 @@
 # Pulseboard
 
-A realtime collaborative kanban board that runs entirely on your machine. Create boards,
-drag cards between columns, edit in a drawer, comment, and watch a second browser tab
-update instantly — no cloud services, no Docker, no API keys.
+A realtime collaborative kanban board that runs on one process and one Postgres
+database. Create boards, drag cards between columns, edit in a drawer, comment, and watch
+a second browser tab update instantly — self-hosted with no cloud services or API keys,
+locally or on a free Render + Neon stack.
 
-Phase 1 delivered the fullstack core: Fastify + SQLite API, React + Vite frontend, shared
-zod schemas, WebSocket presence, and versioned cards that reject stale writes. Phase 2
-added the quality-of-life layer: assignees, labels, card accent colors, due dates,
-checklists, Markdown, ranked search/filters, "is editing" presence, and optional live
-cursors. **Phase 3 makes it multi-tenant**: workspaces with five roles, private boards,
-email and link invites, public read-only board links, favorites, global search, profiles,
-and a global admin dashboard with signup controls and forced password changes.
+Phase 1 delivered the fullstack core: Fastify API, React + Vite frontend, shared zod
+schemas, WebSocket presence, and versioned cards that reject stale writes. Phase 2 added
+assignees, labels, accent colors, due dates, checklists, Markdown, ranked search/filters,
+"is editing" presence and live cursors. Phase 3 made it multi-tenant with workspaces,
+private boards, invites, public links, favorites and a global admin dashboard. **Phase 4
+moves persistence to Postgres** and packages the whole app for a single free web service:
+one process serves the SPA, API and `/ws`, migrations run under an advisory lock, and
+[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) covers Neon + Render step by step.
 
 ---
 
 ## Quick start
 
-Requirements: **Node.js ≥ 22.12** and npm. (Built and verified on Node 26.10 / npm 12.)
+Requirements: **Node.js ≥ 22.12**, npm and **PostgreSQL 16+**. The default URL is
+`postgres://postgres@127.0.0.1:55432/pulseboard_dev`; see
+[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for starting a portable Postgres inside the
+project, or point `DATABASE_URL` at any server.
 
 ```bash
 cd D:\Qoder\pulseboard
 npm install
-npm run db:migrate     # create apps/api/data/pulseboard.db
+createdb -p 55432 -U postgres pulseboard_dev   # once, if missing
+npm run db:migrate     # apply migrations to DATABASE_URL
 npm run seed           # demo workspaces + 3 accounts (re-run safe)
 npm run dev            # API on :3001, Vite on :5173
 ```
@@ -88,16 +94,32 @@ To try the Phase 2 features:
 
 ```bash
 npm run build          # shared → api (tsup bundle) → web (vite build)
-npm run start -w @pulseboard/api   # API on :3001
-npm run preview -w @pulseboard/web # static build on :4173, proxying /api and /ws
+NODE_ENV=production PORT=4000 \
+  DATABASE_URL=postgres://postgres@127.0.0.1:55432/pulseboard_dev \
+  SESSION_SECRET=<32+ characters> PUBLIC_ORIGIN=http://127.0.0.1:4000 \
+  npm start            # SPA + API + /ws on one origin
 ```
+
+`npm start` runs `apps/api/dist/index.js`; it serves `apps/web/dist` (override with
+`SPA_DIR`) and applies pending migrations when `RUN_MIGRATIONS=1`. In production,
+`SESSION_SECRET`, `DATABASE_URL` and an https `PUBLIC_ORIGIN` are mandatory (loopback
+http is allowed for local production-mode checks). Bootstrap the first admin with
+`BOOTSTRAP_ADMIN_USERNAME/EMAIL/PASSWORD`, then remove those variables.
+
+After the build, `SMOKE_USERNAME=... SMOKE_PASSWORD=... npm run smoke:prod` exercises
+health, SPA delivery, login, board/list/card creation, search, a public link and the
+WebSocket handshake against `SMOKE_BASE_URL` (default `http://127.0.0.1:4000`).
 
 ### Tests
 
 ```bash
-npm test               # builds shared, runs 92 vitest API/unit tests
+npm test               # shared build + 92 API tests + 2 web tests
 npm run typecheck      # all three workspaces
 ```
+
+API tests create and drop a throwaway database per test file. Point
+`TEST_DATABASE_URL` (or a `DATABASE_URL` whose database name ends in `_test`) at a
+Postgres role that may `CREATE DATABASE`; the default is the portable instance below.
 
 ---
 
@@ -154,10 +176,10 @@ npm run typecheck      # all three workspaces
 - **Markdown** — descriptions and comments render bold, italic, inline code, code
   blocks, lists, blockquotes, headings and links. The description keeps a plain textarea
   for editing with an Edit/Preview toggle.
-- **Search & filters** — server-side SQLite FTS5 search across titles, descriptions,
-  comments and checklist items, combined with assignee/label/due filters and optional
-  due-date sorting. The filter bar is debounced, shows match counts, removable chips and
-  clears in one click.
+- **Search & filters** — server-side Postgres full-text search across titles,
+  descriptions, comments and checklist items, combined with assignee/label/due filters
+  and optional due-date sorting. The filter bar is debounced, shows match counts,
+  removable chips and clears in one click.
 - **Presence** — opening a card marks you as editing it; others see "Ana is editing this
   card" in the drawer and a small marker on the card. Optional live cursors show each
   viewer's pointer, colored and labeled, fading after a few idle seconds.
@@ -172,14 +194,15 @@ npm run typecheck      # all three workspaces
 the client already holds full card bodies in the board response, so the filter endpoint
 only returns an ordered id list.
 
-- **Text search** is backed by an FTS5 virtual table (`card_search`) kept in sync with
-  triggers on cards, comments and checklist items. Titles weigh most, then descriptions,
-  checklist items and comments. The query is lowercased, split on non-alphanumerics, and
-  up to 8 tokens are AND-joined as prefix matches (`"token"*`), so `onbo` finds
-  "onboarding". Unicode61 tokenization ignores accents.
-- **Ranking** — when `q` is present, matches are ordered by FTS `bm25` relevance; text
+- **Text search** is backed by a trigger-maintained `tsvector` column (`cards.search_vector`)
+  and a GIN index kept in sync with cards, comments and checklist items. Titles weigh
+  most (A), then descriptions (B), then checklist items and comments (C). The query is
+  lowercased, `unaccent`ed, split on non-alphanumerics, and up to 8 tokens are AND-joined
+  as prefix matches (`token:*`), so `onbo` finds "onboarding".
+- **Ranking** — when `q` is present, matches are ordered by `ts_rank_cd` relevance; text
   and metadata filters intersect. Without `q`, cards keep their manual board order unless
-  `sort=due`, which puts dated cards first (ascending) and undated cards last.
+  `sort=due`, which puts dated cards first (ascending) and undated cards last. Coverage
+  density can order near-ties differently than the old FTS5 `bm25` scores.
 - **Due buckets** use the passed `today`: `overdue` < today, `today` = today, `soon` is
   the next 7 days (tomorrow through +7), `none` has no due date.
 - The UI debounces typing by 250 ms, keeps the previous result while a new query is in
@@ -234,10 +257,10 @@ cookie auth are closed with code `4401`; malformed presence messages produce a
 ```
 pulseboard/
 ├─ apps/
-│  ├─ api/                 Fastify 5 API, SQLite via Drizzle + better-sqlite3
+│  ├─ api/                 Fastify 5 API, Postgres via Drizzle + node-postgres
 │  │  ├─ drizzle/          generated SQL migrations (committed)
 │  │  ├─ src/
-│  │  │  ├─ db/            schema, client (WAL + pragmas), migrate CLI
+│  │  │  ├─ db/            schema, pool/client, advisory-lock migrator, import + prune CLIs
 │  │  │  ├─ lib/           auth, sessions, ranks, presence, cards, search, activity, errors
 │  │  │  ├─ realtime/      WebSocket route + in-memory hub/rooms (editing + cursors)
 │  │  │  ├─ routes/        auth, boards, lists, cards, cardMeta, checklists
@@ -272,8 +295,12 @@ pulseboard/
   error, while WebSocket events apply idempotently.
 - **Cookie strategy.** `pb_session` is httpOnly, SameSite=Lax, path `/`. The database
   stores only `sha256(token)`; the cookie is `<token>.<hmac>`.
-- **Migrations at boot.** The API applies pending migrations on start (`runMigrations`).
-  The CLI uses the same resolver, so `npm run db:migrate` and `npm run dev` agree.
+- **Migrations at boot.** When `RUN_MIGRATIONS` is true (default in production) the API
+  takes a Postgres advisory lock, applies Drizzle migrations and releases it. Multiple
+  instances starting at once serialise instead of racing.
+- **Search.** `cards.search_vector` is a trigger-maintained `tsvector` with weights A
+  (title), B (description) and C (comments + checklist), queried with prefix `to_tsquery`
+  and `unaccent`. `ts_rank_cd` ranks results (see the semantics section above).
 
 ---
 
@@ -323,7 +350,7 @@ pulseboard/
 | POST / PATCH / DELETE | `/api/admin/users[/:userId]` | create / edit / delete accounts |
 | POST | `/api/admin/users/:userId/reset-password` | issue a temp password |
 | GET / PATCH | `/api/admin/settings` | read / set signup mode |
-| GET | `/api/health` | liveness |
+| GET | `/api/health`, `/healthz` | liveness + database probe |
 
 All board routes resolve access through one permission function: unknown boards → 404,
 private boards the caller cannot see → 404 (no existence leak), workspace boards the
@@ -350,29 +377,44 @@ as editor access) so migrated data keeps working; they never unlock a private bo
 
 ## Configuration
 
+Every variable is documented in [`.env.example`](.env.example). Highlights:
+
 | Variable | Default | Used by |
 | --- | --- | --- |
-| `API_PORT` | `3001` | API listen port |
-| `API_HOST` | `127.0.0.1` | API bind address |
-| `DB_PATH` | `<api cwd>/data/pulseboard.db` | SQLite file |
-| `SESSION_SECRET` | insecure dev fallback | cookie HMAC key — **set this for anything beyond local dev** |
-| `MIGRATIONS_DIR` | auto-resolved | override migrations folder |
-| `API_URL` | `http://127.0.0.1:3001` | Vite dev/preview proxy target |
+| `PORT` / `API_PORT` | `3001` | API + SPA listen port |
+| `HOST` / `API_HOST` | `127.0.0.1` (production: `0.0.0.0`) | bind address |
+| `DATABASE_URL` | portable local `pulseboard_dev` | Postgres connection |
+| `SESSION_SECRET` | dev fallback | cookie HMAC key — required (32+ chars) in production |
+| `PUBLIC_ORIGIN` | unset | required in production; https origin used for origin checks |
+| `RUN_MIGRATIONS` | `true` in production | apply migrations at boot |
+| `TRUST_PROXY` | `false` | reverse-proxy hop count / boolean |
+| `SPA_DIR` / `MIGRATIONS_DIR` | auto-resolved | override static root / migrations folder |
+| `BOOTSTRAP_ADMIN_*` | unset | first-boot admin (all three or none) |
 
-No `.env` file is required; the defaults are intentionally local-only.
+Advanced: `DB_POOL_MAX`, `DB_CONNECT_TIMEOUT_MS`, `DB_STATEMENT_TIMEOUT_MS`,
+`LOG_LEVEL`, `RATE_LIMIT_MAX`, `RATE_LIMIT_WINDOW`, `RATE_LIMIT_ENABLED`, `COOKIE_SECURE`,
+`DIRECT_DATABASE_URL` (import/backup scripts). No `.env` file is required for development.
 
 ---
 
-## Migration notes (Phase 3)
+## Migrating a SQLite deployment (Phase 4)
 
-Drizzle migration `0002_woozy_susan_delgado` is additive: it creates workspaces,
-members, invites, favorites, public shares and app settings, then backfills one personal
-workspace per existing user (`wsp_<userId>`) and moves every existing board into its
-creator's personal workspace. Existing `board_members` rows are retained for legacy
-grants. No manual step is required — `npm run db:migrate` (or API boot) applies it.
-Seeded/demo data can be rebuilt with `RESET=1 npm run seed` (Git Bash).
+Postgres supersedes SQLite. The baseline migration `0000_pg_baseline` creates every
+table, foreign key, index and the `tsvector` search machinery. To move an existing
+database:
 
-## Known limitations (Phase 3)
+```bash
+npm run db:migrate                                  # target Postgres schema
+npm run db:import -- --from apps/api/data/pulseboard.db --dry-run
+npm run db:import -- --from apps/api/data/pulseboard.db --truncate
+```
+
+The importer keeps ids (so links and public tokens survive), converts booleans, skips
+sessions (everyone signs in again) and rebuilds search vectors in one pass.
+`npm run db:prune [-- --days 30]` removes expired sessions and old activity rows. Phase 3
+data needs no special handling — its migration is folded into the Postgres baseline.
+
+## Known limitations (Phase 4)
 
 - **Single API process.** Rooms and presence live in memory; a second instance would not
   share broadcasts. Horizontal scaling needs Redis (or similar) pub/sub.
@@ -383,16 +425,19 @@ Seeded/demo data can be rebuilt with `RESET=1 npm run seed` (Git Bash).
   and checklists, to anyone holding the URL.
 - **No SSO, email verification or password recovery email.** Password resets are issued
   by an admin as a temporary password.
+- **Free-tier trade-offs.** Rate limiting is in-memory per instance; Render free sleeps
+  after ~15 idle minutes and Neon free storage is 1 GB. See `docs/DEPLOYMENT.md` for the
+  backup/restore and cold-start notes.
 - **No offline queue.** A dropped socket reconnects and refetches, but mutations made
   while offline are not queued.
 - **Activity is capped** at 100 entries per request and not paginated beyond that.
-- **Search is prefix-based** — FTS5 matches whole-token prefixes only (no stemming, fuzzy
-  matching or typo tolerance), and queries are capped at 8 tokens. Board-level search
-  stays within the board; global search still matches the same FTS index but filters by
-  access, privacy, board archive and workspace archive.
+- **Search is prefix-based** — Postgres full-text search matches whole-token prefixes
+  only (no stemming, fuzzy matching or typo tolerance), and queries are capped at 8
+  tokens. Board-level search stays within the board; global search uses the same index
+  but filters by access, privacy, board archive and workspace archive.
 - **Presence is ephemeral and per-process** — editing state and cursors live in memory
   and vanish when the API restarts; there is no "away" indicator. The drawer marks a
-  card as being edited, not particular fields.
+  card as being edited, not particular fields. Rate limiting is likewise in-memory.
 - **Attachments are not supported**; descriptions and comments are text + Markdown only.
 - **Default dev session secret** and http (not https) cookies — fine for `localhost`,
   not for a public deployment.
@@ -410,4 +455,4 @@ Seeded/demo data can be rebuilt with `RESET=1 npm run seed` (Git Bash).
 - **Analytics** — throughput per list, cycle time, activity heat map, WIP limits.
 - Email delivery for invites and password resets.
 - Attachments, card templates, saved filter views.
-- Postgres + Redis migration path for multi-instance deployments.
+- Redis pub/sub for multi-instance rooms, presence and rate limits.
