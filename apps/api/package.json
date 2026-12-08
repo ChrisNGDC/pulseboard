@@ -12,7 +12,8 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/db/migrate-cli.ts",
     "seed": "tsx src/seed.ts",
-    "db:import": "tsx src/db/import-sqlite.ts"
+    "db:import": "tsx src/db/import-sqlite.ts",
+    "db:prune": "tsx src/db/prune.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^11.1.5",

@@ -1,14 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { buildApp } from './app';
 import { loadConfig } from './config';
-import { closeDb, createDb } from './db/client';
+import { closeDb, createDb, type DB } from './db/client';
 import { migrateWithLock } from './db/migrate';
-import { countUsers, createPersonalWorkspace } from './lib/accounts';
+import { pruneSessions } from './db/prune';
+import { createPersonalWorkspace } from './lib/accounts';
 import { hashPassword } from './lib/password';
 import { users } from './db/schema';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 
 function resolveSpaDir(configured: string | null): string | null {
   if (configured) return path.resolve(configured);
@@ -16,8 +18,17 @@ function resolveSpaDir(configured: string | null): string | null {
     path.resolve(process.cwd(), 'apps/web/dist'),
     path.resolve(process.cwd(), 'dist/public'),
     path.resolve(process.cwd(), 'public'),
+    fileURLToPath(new URL('../../web/dist', import.meta.url)),
   ];
   return candidates.find((candidate) => existsSync(path.join(candidate, 'index.html'))) ?? null;
+}
+
+async function countAdmins(db: DB): Promise<number> {
+  const [row] = await db
+    .select({ total: sql<number>`count(*)::int` })
+    .from(users)
+    .where(eq(users.role, 'admin'));
+  return row?.total ?? 0;
 }
 
 async function bootstrapAdmin(
@@ -26,11 +37,17 @@ async function bootstrapAdmin(
 ): Promise<void> {
   const username = credentials.username.toLowerCase();
   const [existing] = await app.db
-    .select({ id: users.id })
+    .select({ id: users.id, role: users.role })
     .from(users)
     .where(eq(users.username, username))
     .limit(1);
-  if (existing) return;
+  if (existing) {
+    if (existing.role === 'admin') return;
+    throw new Error(
+      `BOOTSTRAP_ADMIN_USERNAME "${username}" already exists but is not an administrator. ` +
+        'Choose another username or promote that account manually.',
+    );
+  }
 
   const now = new Date().toISOString();
   const row = {
@@ -55,8 +72,29 @@ async function bootstrapAdmin(
   app.log.info(`Bootstrapped administrator "${username}"`);
 }
 
-const config = loadConfig();
-config.spaDir = resolveSpaDir(config.spaDir);
+function redactDatabaseUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (parsed.password) parsed.password = '***';
+    return parsed.toString();
+  } catch {
+    return 'invalid-url';
+  }
+}
+
+let config: ReturnType<typeof loadConfig>;
+try {
+  config = loadConfig();
+  config.spaDir = resolveSpaDir(config.spaDir);
+  if (config.isProduction && !config.spaDir) {
+    throw new Error(
+      'Could not find the built SPA (apps/web/dist/index.html). Run "npm run build" or set SPA_DIR.',
+    );
+  }
+} catch (error) {
+  console.error(error instanceof Error ? error.message : error);
+  process.exit(1);
+}
 
 const handle = createDb(config.databaseUrl, {
   max: config.dbPoolMax,
@@ -72,14 +110,38 @@ try {
   const { app } = await buildApp({
     config,
     db: handle,
-    logger: { level: config.logLevel },
+    logger: {
+      level: config.logLevel,
+      redact: {
+        paths: ['req.headers.cookie', 'req.headers.authorization', 'res.headers["set-cookie"]'],
+        censor: '[redacted]',
+      },
+    },
   });
 
+  app.log.info(
+    {
+      nodeEnv: config.nodeEnv,
+      runMigrations: config.runMigrations,
+      database: redactDatabaseUrl(config.databaseUrl),
+      spaDir: config.spaDir,
+      trustProxy: config.trustProxy,
+    },
+    'Pulseboard configuration loaded',
+  );
+
+  try {
+    const removed = await pruneSessions(app.db);
+    if (removed > 0) app.log.info({ removed }, 'Pruned expired sessions');
+  } catch (error) {
+    app.log.warn({ err: error }, 'Session prune failed (continuing)');
+  }
+
   if (config.bootstrapAdmin) {
-    if ((await countUsers(app.db)) === 0) {
+    if ((await countAdmins(app.db)) === 0) {
       await bootstrapAdmin(app, config.bootstrapAdmin);
     } else if (config.isProduction) {
-      app.log.info('Skipping admin bootstrap: the instance already has users');
+      app.log.info('Skipping admin bootstrap: an administrator already exists');
     }
   }
 

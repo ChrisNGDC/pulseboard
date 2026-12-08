@@ -80,6 +80,7 @@ export async function createTestApp(): Promise<FastifyInstance> {
     TRUST_PROXY: 'false',
     PUBLIC_ORIGIN: '',
     RATE_LIMIT_MAX: '100000',
+    RATE_LIMIT_ENABLED: 'false',
     SPA_DIR: '',
   });
 

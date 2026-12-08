@@ -11,3 +11,4 @@ data/
 *.log
 coverage/
 .pgdata/
+!.env.example

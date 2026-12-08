@@ -15,7 +15,11 @@
     "dev": "npm run build -w @pulseboard/shared && concurrently -k -n api,web -c blue,magenta \"npm run dev -w @pulseboard/api\" \"npm run dev -w @pulseboard/web\"",
     "db:generate": "npm run db:generate -w @pulseboard/api",
     "db:migrate": "npm run db:migrate -w @pulseboard/api",
-    "seed": "npm run build -w @pulseboard/shared && npm run seed -w @pulseboard/api"
+    "seed": "npm run build -w @pulseboard/shared && npm run seed -w @pulseboard/api",
+    "start": "node apps/api/dist/index.js",
+    "smoke:prod": "node scripts/smoke.mjs",
+    "db:prune": "npm run db:prune -w @pulseboard/api",
+    "db:import": "npm run db:import -w @pulseboard/api"
   },
   "devDependencies": {
     "concurrently": "^10.1.0",

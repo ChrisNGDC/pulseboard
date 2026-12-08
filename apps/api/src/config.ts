@@ -43,6 +43,7 @@ const envSchema = z
     BOOTSTRAP_ADMIN_PASSWORD: z.string().optional(),
     RATE_LIMIT_MAX: positiveInt(300),
     RATE_LIMIT_WINDOW: z.string().default('1 minute'),
+    RATE_LIMIT_ENABLED: booleanish,
   })
   .superRefine((env, ctx) => {
     const production = env.NODE_ENV === 'production';
@@ -68,12 +69,17 @@ const envSchema = z
         path: ['PUBLIC_ORIGIN'],
         message: 'PUBLIC_ORIGIN is required in production (e.g. https://app.example.com)',
       });
-    } else if (!/^https:\/\//.test(env.PUBLIC_ORIGIN)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['PUBLIC_ORIGIN'],
-        message: 'PUBLIC_ORIGIN must use https in production',
-      });
+    } else if (!isHttpsOrigin(env.PUBLIC_ORIGIN)) {
+      const localHttp = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(
+        env.PUBLIC_ORIGIN,
+      );
+      if (!localHttp) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['PUBLIC_ORIGIN'],
+          message: 'PUBLIC_ORIGIN must use https in production (http is allowed for loopback only)',
+        });
+      }
     }
   })
   .superRefine((env, ctx) => {
@@ -92,6 +98,10 @@ const envSchema = z
       });
     }
   });
+
+function isHttpsOrigin(value: string): boolean {
+  return /^https:\/\//.test(value);
+}
 
 export interface BootstrapAdmin {
   username: string;
@@ -120,6 +130,7 @@ export interface AppConfig {
   bootstrapAdmin: BootstrapAdmin | null;
   rateLimitMax: number;
   rateLimitWindow: string;
+  rateLimitEnabled: boolean;
 }
 
 const DEV_DATABASE_URL = 'postgres://postgres@127.0.0.1:55432/pulseboard_dev';
@@ -181,5 +192,6 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
         : null,
     rateLimitMax: Number(env.RATE_LIMIT_MAX),
     rateLimitWindow: env.RATE_LIMIT_WINDOW,
+    rateLimitEnabled: env.RATE_LIMIT_ENABLED ?? true,
   };
 }

@@ -235,9 +235,9 @@ const SEED_COMMENTS = [
 ];
 
 async function main() {
-  if (process.env.NODE_ENV === 'production' && process.env.ALLOW_PROD_SEED !== 'true') {
+  if (process.env.NODE_ENV === 'production' && process.env.ALLOW_DEMO_SEED !== 'true') {
     console.error(
-      'Refusing to seed a production database. Set ALLOW_PROD_SEED=true if you really want demo data.',
+      'Refusing to seed a production database. Set ALLOW_DEMO_SEED=true if you really want demo data.',
     );
     process.exitCode = 1;
     return;
