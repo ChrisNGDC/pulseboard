@@ -1,4 +1,10 @@
-import { useState, type FormEvent, type KeyboardEvent } from 'react';
+import {
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { useDroppable } from '@dnd-kit/core';
 import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
@@ -71,6 +77,45 @@ export function Column({
 
   const accent = ACCENTS[index % ACCENTS.length]!;
 
+  const dragStartPoint = useRef<{ x: number; y: number } | null>(null);
+  const draggedRef = useRef(false);
+
+  const setColumnRef = (node: HTMLElement | null) => {
+    setNodeRef(node);
+    setDropRef(node);
+  };
+
+  // The list header doubles as the drag handle. Buttons inside it stop pointer
+  // propagation so rename/delete keep working, and a real drag suppresses the
+  // click that would otherwise open the rename input.
+  const activatorProps = readOnly || editing
+    ? {}
+    : {
+        ...attributes,
+        ...listeners,
+        onPointerDown: (event: ReactPointerEvent<HTMLElement>) => {
+          dragStartPoint.current = { x: event.clientX, y: event.clientY };
+          draggedRef.current = false;
+          listeners?.onPointerDown?.(event);
+        },
+      };
+
+  const handleHeaderPointerUp = (event: ReactPointerEvent<HTMLElement>) => {
+    const start = dragStartPoint.current;
+    dragStartPoint.current = null;
+    if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 6) {
+      draggedRef.current = true;
+    }
+  };
+
+  const startEditingFromHeader = () => {
+    if (draggedRef.current) {
+      draggedRef.current = false;
+      return;
+    }
+    startEditing();
+  };
+
   const startEditing = () => {
     setTitleDraft(list.title);
     setEditing(true);
@@ -117,9 +162,9 @@ export function Column({
 
   return (
     <article
-      ref={setNodeRef}
+      ref={setColumnRef}
       style={{ transform: CSS.Translate.toString(transform), transition }}
-      className={`group/col flex h-full w-[19rem] shrink-0 flex-col rounded-2xl border bg-ink-900/55 backdrop-blur-xl transition ${
+      className={`group/col flex h-full max-h-full w-[85vw] max-w-[19rem] shrink-0 snap-start flex-col overflow-hidden rounded-2xl border bg-ink-900/55 backdrop-blur-xl transition sm:w-[19rem] sm:max-w-none ${
         isDragging
           ? 'border-indigo-400/40 opacity-40'
           : isOver
@@ -127,20 +172,22 @@ export function Column({
             : 'border-white/[0.07]'
       }`}
     >
-      <header className="flex items-start justify-between gap-2 px-3 pb-2.5 pt-3">
+      <header
+        ref={readOnly ? undefined : setActivatorNodeRef}
+        {...activatorProps}
+        onPointerUpCapture={handleHeaderPointerUp}
+        className={`flex shrink-0 items-start justify-between gap-2 px-3 pb-2.5 pt-3 ${
+          readOnly || editing ? '' : 'cursor-grab touch-none active:cursor-grabbing'
+        }`}
+      >
         <div className="flex min-w-0 items-start gap-1.5">
           {readOnly ? null : (
-            <button
-              type="button"
-              ref={setActivatorNodeRef}
-              {...attributes}
-              {...listeners}
-              className="btn-icon -ml-1 mt-0.5 h-6 w-6 shrink-0 cursor-grab touch-none active:cursor-grabbing"
-              title="Drag list"
-              aria-label={`Move list ${list.title}`}
+            <span
+              className="btn-icon -ml-1 mt-0.5 h-6 w-6 shrink-0 text-slate-500"
+              aria-hidden="true"
             >
               <GripIcon className="h-3.5 w-3.5" />
-            </button>
+            </span>
           )}
 
           <div className="min-w-0">
@@ -151,6 +198,7 @@ export function Column({
                 onChange={(event) => setTitleDraft(event.target.value)}
                 onKeyDown={onTitleKeyDown}
                 onBlur={() => setEditing(false)}
+                onPointerDown={(event) => event.stopPropagation()}
                 disabled={renaming}
                 maxLength={80}
                 className="w-full rounded-md border border-indigo-400/40 bg-ink-950/80 px-2 py-1 text-sm font-semibold text-white outline-none ring-2 ring-indigo-500/20"
@@ -168,9 +216,9 @@ export function Column({
             ) : (
               <button
                 type="button"
-                onClick={startEditing}
+                onClick={startEditingFromHeader}
                 className="flex items-center gap-2 text-left"
-                title="Click to rename"
+                title="Click to rename, drag the header to move"
               >
                 <span className={`h-1.5 w-1.5 rounded-full bg-gradient-to-r ${accent}`} />
                 <span className="truncate text-[13px] font-semibold tracking-wide text-slate-100">
@@ -186,20 +234,18 @@ export function Column({
 
         <button
           type="button"
-          className={`btn-icon -mr-1 h-6 w-6 opacity-0 transition hover:text-rose-300 group-hover/col:opacity-100 focus-visible:opacity-100 ${
+          className={`btn-icon -mr-1.5 h-8 w-8 shrink-0 transition hover:text-rose-300 max-sm:opacity-100 sm:opacity-0 sm:group-hover/col:opacity-100 sm:focus-visible:opacity-100 ${
             readOnly ? 'hidden' : ''
           }`}
           title="Delete list"
+          onPointerDown={(event) => event.stopPropagation()}
           onClick={() => onRequestDeleteList(list)}
         >
           <TrashIcon className="h-3.5 w-3.5" />
         </button>
       </header>
 
-      <div
-        ref={setDropRef}
-        className="flex min-h-[4.5rem] flex-1 flex-col gap-2 overflow-y-auto px-2.5 pb-2"
-      >
+      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain px-2.5 pb-2">
         <SortableContext items={list.cards.map((card) => card.id)} strategy={verticalListSortingStrategy}>
           {list.cards.map((card) => (
             <CardTile
@@ -214,14 +260,14 @@ export function Column({
         </SortableContext>
 
         {list.cards.length === 0 ? (
-          <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-white/10 px-3 py-6 text-center text-[11px] leading-relaxed text-slate-600">
+          <div className="flex min-h-[5rem] shrink-0 flex-1 items-center justify-center rounded-xl border border-dashed border-white/10 px-3 py-6 text-center text-[11px] leading-relaxed text-slate-600">
             {filtered ? 'No cards in this list match the filters.' : readOnly ? 'No cards here yet.' : 'Drop a card here, or add one below.'}
           </div>
         ) : null}
       </div>
 
       {readOnly ? null : (
-        <div className="border-t border-white/[0.06] p-2">
+        <div className="shrink-0 border-t border-white/[0.06] p-2">
         {composerOpen ? (
           <form onSubmit={submitCard} className="space-y-2">
             <textarea

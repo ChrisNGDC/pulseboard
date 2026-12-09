@@ -70,7 +70,7 @@ export function CardTile({
           onOpen(card.id);
         }
       }}
-      className={`group/card relative cursor-pointer select-none overflow-hidden rounded-xl border border-white/[0.07] bg-ink-850/95 p-3 shadow-sm shadow-ink-950/40 outline-none transition hover:border-indigo-400/35 hover:bg-ink-800 focus-visible:ring-2 focus-visible:ring-indigo-500/50 ${
+      className={`group/card relative min-h-[4rem] shrink-0 cursor-pointer select-none overflow-hidden rounded-xl border border-white/[0.07] bg-ink-850/95 p-3 shadow-sm shadow-ink-950/40 outline-none transition hover:border-indigo-400/35 hover:bg-ink-800 focus-visible:ring-2 focus-visible:ring-indigo-500/50 ${
         card.color ? 'pl-4' : ''
       } ${isDragging ? 'opacity-30' : ''}`}
     >
@@ -90,15 +90,20 @@ export function CardTile({
         </div>
       ) : null}
 
-      <div className="flex items-start justify-between gap-2">
-        <p className="text-[13.5px] font-medium leading-snug text-slate-100">{card.title}</p>
+      <div className="flex min-w-0 items-start justify-between gap-2">
+        <p
+          className="line-clamp-4 min-w-0 flex-1 break-words text-[13.5px] font-medium leading-snug text-slate-100"
+          title={card.title}
+        >
+          {card.title}
+        </p>
         {editingNames.length === 0 ? (
           <GripIcon className="mt-0.5 h-4 w-4 shrink-0 text-slate-600 opacity-0 transition group-hover/card:opacity-100" />
         ) : null}
       </div>
 
       {card.description ? (
-        <p className="mt-1.5 line-clamp-2 text-[12px] leading-relaxed text-slate-400">
+        <p className="mt-1.5 line-clamp-3 break-words text-[12px] leading-relaxed text-slate-400">
           {card.description.replace(/[*_`#>]/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')}
         </p>
       ) : null}
@@ -119,7 +124,7 @@ export function CardTile({
           <ChecklistProgress total={card.checklist.length} done={doneCount} />
         </div>
         <span
-          className="shrink-0 rounded-md bg-white/[0.04] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-slate-600"
+          className="hidden shrink-0 rounded-md bg-white/[0.04] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-slate-600 sm:block"
           title={`Card version ${card.version}`}
         >
           v{card.version}

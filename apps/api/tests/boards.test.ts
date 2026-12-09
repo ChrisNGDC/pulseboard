@@ -116,6 +116,23 @@ describe('boards, lists and activity', () => {
     detail = await getBoard(app, alice.cookie, board.id);
     expect(detail.lists.map((l) => l.title)).toEqual(['Done', 'Todo', 'In progress']);
 
+    // Move Done to the end: In progress is the previous neighbour, nothing after.
+    const toEnd = await app.inject({
+      method: 'POST',
+      url: `/api/lists/${done.id}/reorder`,
+      headers: { cookie: alice.cookie },
+      payload: { prevListId: doing.id, nextListId: null },
+    });
+    expect(toEnd.statusCode).toBe(200);
+    expect(toEnd.json().list.rank > doing.rank).toBe(true);
+
+    // Order is persisted, not just echoed back by the reorder response.
+    detail = await getBoard(app, alice.cookie, board.id);
+    expect(detail.lists.map((l) => l.title)).toEqual(['Todo', 'In progress', 'Done']);
+    expect(detail.lists.map((l) => l.rank)).toEqual(
+      [...detail.lists.map((l) => l.rank)].sort(),
+    );
+
     const deleted = await app.inject({
       method: 'DELETE',
       url: `/api/lists/${todo.id}`,
@@ -124,7 +141,7 @@ describe('boards, lists and activity', () => {
     expect(deleted.statusCode).toBe(200);
 
     detail = await getBoard(app, alice.cookie, board.id);
-    expect(detail.lists.map((l) => l.title)).toEqual(['Done', 'In progress']);
+    expect(detail.lists.map((l) => l.title)).toEqual(['In progress', 'Done']);
   });
 
   it('rejects reorder neighbours from another board', async () => {

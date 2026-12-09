@@ -141,28 +141,42 @@ export function listRoutes(app: FastifyInstance): void {
       throw badRequest('A list cannot be its own neighbour');
     }
 
-    let prev: KanbanList | null = null;
-    let next: KanbanList | null = null;
-    if (input.prevListId) {
-      prev = (await findList(app, input.prevListId)) ?? null;
-      if (!prev || prev.boardId !== list.boardId) {
+    // Lock the board's lists so concurrent reorders cannot compute the same
+    // fractional rank. Validation and the update share one transaction.
+    const updated = await app.db.transaction(async (tx) => {
+      const boardLists = await tx
+        .select()
+        .from(lists)
+        .where(eq(lists.boardId, list.boardId))
+        .orderBy(lists.rank)
+        .for('update');
+
+      if (!boardLists.some((row) => row.id === list.id)) {
+        throw notFound('List not found');
+      }
+
+      const prev = input.prevListId
+        ? boardLists.find((row) => row.id === input.prevListId) ?? null
+        : null;
+      const next = input.nextListId
+        ? boardLists.find((row) => row.id === input.nextListId) ?? null
+        : null;
+      if (input.prevListId && !prev) {
         throw badRequest('Previous list must belong to the same board');
       }
-    }
-    if (input.nextListId) {
-      next = (await findList(app, input.nextListId)) ?? null;
-      if (!next || next.boardId !== list.boardId) {
+      if (input.nextListId && !next) {
         throw badRequest('Next list must belong to the same board');
       }
-    }
 
-    const rank = rankBetweenOrBadRequest(prev?.rank ?? null, next?.rank ?? null);
+      const rank = rankBetweenOrBadRequest(prev?.rank ?? null, next?.rank ?? null);
 
-    const [updated] = await app.db
-      .update(lists)
-      .set({ rank, updatedAt: new Date().toISOString() })
-      .where(eq(lists.id, list.id))
-      .returning();
+      const [row] = await tx
+        .update(lists)
+        .set({ rank, updatedAt: new Date().toISOString() })
+        .where(eq(lists.id, list.id))
+        .returning();
+      return row;
+    });
 
     await logAndBroadcast(app, {
       boardId: list.boardId,

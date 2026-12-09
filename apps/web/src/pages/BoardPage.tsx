@@ -708,12 +708,17 @@ export default function BoardPage() {
 
   const handleDragStart = (event: DragStartEvent) => {
     if (!board) return;
-    const data = event.active.data.current as { type?: string } | undefined;
-    const id = String(event.active.id);
+    const data = event.active.data.current as { type?: string; listId?: string } | undefined;
     const baseline = displayBoard ?? board;
     dragBoardRef.current = baseline;
     setDragBoard(baseline);
-    setActiveDrag({ type: data?.type === 'list' ? 'list' : 'card', id });
+    if (data?.type === 'list') {
+      // Sortable ids are namespaced (`list:<id>`); keep the raw list id here so
+      // lookups, optimistic ordering and the overlay all agree.
+      setActiveDrag({ type: 'list', id: data.listId ?? String(event.active.id).replace(/^list:/, '') });
+    } else {
+      setActiveDrag({ type: 'card', id: String(event.active.id) });
+    }
   };
 
   const handleDragOver = (event: DragOverEvent) => {
@@ -758,7 +763,7 @@ export default function BoardPage() {
   };
 
   const handleDragEnd = (event: DragEndEvent) => {
-    const data = event.active.data.current as { type?: string } | undefined;
+    const data = event.active.data.current as { type?: string; listId?: string } | undefined;
     const overId = event.over ? String(event.over.id) : null;
     const snapshot = dragBoardRef.current;
     dragBoardRef.current = null;
@@ -768,15 +773,16 @@ export default function BoardPage() {
     if (!board || !overId || !view) return;
 
     if (data?.type === 'list') {
-      const listId = String(event.active.id);
-      const targetListId = parseListIdFromOver(overId, board);
+      const listId = data.listId ?? String(event.active.id).replace(/^list:/, '');
+      const base = snapshot ?? board;
+      const targetListId = parseListIdFromOver(overId, base);
       if (!targetListId || targetListId === listId) return;
 
-      const from = board.lists.findIndex((list) => list.id === listId);
-      const to = board.lists.findIndex((list) => list.id === targetListId);
+      const from = base.lists.findIndex((list) => list.id === listId);
+      const to = base.lists.findIndex((list) => list.id === targetListId);
       if (from < 0 || to < 0 || from === to) return;
 
-      const ordered = arrayMove(board.lists, from, to);
+      const ordered = arrayMove(base.lists, from, to);
       const index = ordered.findIndex((list) => list.id === listId);
       const prevListId = index > 0 ? ordered[index - 1]!.id : null;
       const nextListId = index < ordered.length - 1 ? ordered[index + 1]!.id : null;
@@ -1038,7 +1044,7 @@ export default function BoardPage() {
                 </span>
               )}
             </div>
-            <p className="mt-0.5 flex items-center gap-1.5 px-1.5 text-[11px] text-slate-500">
+            <p className="mt-0.5 flex items-center gap-1.5 overflow-hidden whitespace-nowrap px-1.5 text-[11px] text-slate-500">
               <span>
                 {board.lists.length} list{board.lists.length === 1 ? '' : 's'}
               </span>
@@ -1046,24 +1052,28 @@ export default function BoardPage() {
               <span>
                 {cardCount} card{cardCount === 1 ? '' : 's'}
               </span>
-              <span className="text-slate-700">·</span>
+              <span className="hidden text-slate-700 sm:inline">·</span>
               {canEdit ? (
-                <span className="inline-flex items-center gap-1">
+                <span className="hidden items-center gap-1 sm:inline-flex">
                   <CheckIcon className="h-3 w-3 text-emerald-400/70" />
                   Autosaved
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1 text-amber-300/80">
+                <span className="inline-flex items-center gap-1 text-amber-300/80" aria-label="Read-only">
                   <LockIcon className="h-3 w-3" />
-                  Read-only
+                  <span className="hidden sm:inline">Read-only</span>
                 </span>
               )}
             </p>
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2">
-            <PresenceStack viewers={viewers} />
-            <ConnectionBadge status={status} />
+            <span className="hidden sm:block">
+              <PresenceStack viewers={viewers} />
+            </span>
+            <span className="hidden sm:block">
+              <ConnectionBadge status={status} />
+            </span>
             <button
               type="button"
               onClick={() => setLabelsOpen(true)}
@@ -1077,7 +1087,7 @@ export default function BoardPage() {
             <button
               type="button"
               onClick={() => setCursorsOn((on) => !on)}
-              className={`btn-icon ${cursorsOn ? 'bg-indigo-500/15 text-indigo-200' : ''}`}
+              className={`btn-icon hidden sm:inline-flex ${cursorsOn ? 'bg-indigo-500/15 text-indigo-200' : ''}`}
               title={cursorsOn ? 'Hide live cursors' : 'Show live cursors'}
               aria-label={cursorsOn ? 'Hide live cursors' : 'Show live cursors'}
               aria-pressed={cursorsOn}
@@ -1135,7 +1145,7 @@ export default function BoardPage() {
           onPointerLeave={() => {
             lastCursorSentRef.current = 0;
           }}
-          className="relative min-w-0 flex-1 overflow-x-auto overflow-y-hidden px-3 py-3 sm:px-5 sm:py-4"
+          className="relative min-w-0 flex-1 snap-x snap-mandatory scroll-px-3 overflow-x-auto overflow-y-hidden overscroll-x-contain px-3 py-3 sm:scroll-px-5 sm:px-5 sm:py-4"
         >
           <DndContext
             sensors={sensors}

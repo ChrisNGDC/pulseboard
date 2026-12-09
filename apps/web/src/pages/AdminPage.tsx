@@ -249,7 +249,7 @@ export default function AdminPage() {
       <div className="grid-noise pointer-events-none absolute inset-0 h-64 opacity-50" />
       <AppHeader />
 
-      <main className="relative mx-auto max-w-7xl px-6 pb-20 pt-8">
+      <main className="relative mx-auto max-w-7xl px-4 pb-20 pt-8 sm:px-6">
         <div className="animate-fade-up flex flex-wrap items-end justify-between gap-4">
           <div>
             <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-indigo-300/80">
