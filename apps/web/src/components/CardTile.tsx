@@ -3,7 +3,8 @@ import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import type { Card } from '@pulseboard/shared';
 import { Avatar } from './Avatar';
-import { GripIcon } from './icons';
+import { MoreIcon } from './icons';
+import { relativeTime } from '../lib/format';
 import {
   AssigneeStack,
   ChecklistProgress,
@@ -18,7 +19,10 @@ interface CardTileProps {
   creatorName: string;
   editingNames?: string[];
   dragDisabled?: boolean;
+  readOnly?: boolean;
   onOpen: (cardId: string) => void;
+  onActions?: (cardId: string) => void;
+  onMoveTo?: (cardId: string) => void;
 }
 
 export function CardTile({
@@ -26,7 +30,10 @@ export function CardTile({
   creatorName,
   editingNames = [],
   dragDisabled = false,
+  readOnly = false,
   onOpen,
+  onActions,
+  onMoveTo,
 }: CardTileProps) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: card.id,
@@ -50,6 +57,8 @@ export function CardTile({
 
   const doneCount = card.checklist.filter((item) => item.done).length;
   const extraLabels = card.labels.length - 3;
+  const enteredAt = card.listEnteredAt;
+  const exactEntered = enteredAt ? new Date(enteredAt).toLocaleString() : '';
 
   return (
     <div
@@ -65,9 +74,21 @@ export function CardTile({
       }}
       onClick={handleClick}
       onKeyDown={(event) => {
+        // Only act when the tile itself is focused, so typing in a child input
+        // (or a modified shortcut) never triggers a move.
+        if (event.target !== event.currentTarget) return;
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault();
           onOpen(card.id);
+        } else if (
+          (event.key === 'm' || event.key === 'M') &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.altKey &&
+          onMoveTo
+        ) {
+          event.preventDefault();
+          onMoveTo(card.id);
         }
       }}
       className={`group/card relative min-h-[4rem] shrink-0 cursor-pointer select-none overflow-hidden rounded-xl border border-white/[0.07] bg-ink-850/95 p-3 shadow-sm shadow-ink-950/40 outline-none transition hover:border-indigo-400/35 hover:bg-ink-800 focus-visible:ring-2 focus-visible:ring-indigo-500/50 ${
@@ -97,9 +118,21 @@ export function CardTile({
         >
           {card.title}
         </p>
-        {editingNames.length === 0 ? (
-          <GripIcon className="mt-0.5 h-4 w-4 shrink-0 text-slate-600 opacity-0 transition group-hover/card:opacity-100" />
-        ) : null}
+        {readOnly || !onActions ? null : (
+          <button
+            type="button"
+            aria-label={`Actions for ${card.title}`}
+            title="Card actions (M to move)"
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              onActions(card.id);
+            }}
+            className="btn-icon -mr-1.5 -mt-1 h-7 w-7 shrink-0 text-slate-500 opacity-0 transition group-hover/card:opacity-100 focus-visible:opacity-100 max-sm:opacity-100"
+          >
+            <MoreIcon className="h-4 w-4" />
+          </button>
+        )}
       </div>
 
       {card.description ? (
@@ -123,12 +156,22 @@ export function CardTile({
           <DueBadge dueDate={card.dueDate} />
           <ChecklistProgress total={card.checklist.length} done={doneCount} />
         </div>
-        <span
-          className="hidden shrink-0 rounded-md bg-white/[0.04] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-slate-600 sm:block"
-          title={`Card version ${card.version}`}
-        >
-          v{card.version}
-        </span>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {enteredAt ? (
+            <span
+              className="text-[10px] text-slate-600"
+              title={exactEntered ? `In this list since ${exactEntered}` : 'List entry time'}
+            >
+              {relativeTime(enteredAt)}
+            </span>
+          ) : null}
+          <span
+            className="hidden rounded-md bg-white/[0.04] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-slate-600 sm:block"
+            title={`Card version ${card.version}`}
+          >
+            v{card.version}
+          </span>
+        </div>
       </div>
     </div>
   );

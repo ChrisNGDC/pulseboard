@@ -82,6 +82,15 @@ function describe(event: ActivityEvent): ReactNode {
           <Strong>{text('toListTitle')}</Strong>
         </>
       );
+    case 'cards.bulk_moved': {
+      const count = typeof d.count === 'number' ? d.count : Number(text('count')) || 0;
+      return (
+        <>
+          moved <Strong>{count} card{count === 1 ? '' : 's'}</Strong> from{' '}
+          {text('fromListTitle')} to <Strong>{text('toListTitle')}</Strong>
+        </>
+      );
+    }
     case 'card.deleted':
       return (
         <>

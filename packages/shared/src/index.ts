@@ -201,10 +201,27 @@ export interface Card {
   version: number;
   createdAt: string;
   updatedAt: string;
+  /** When the card entered its current list (ISO timestamp, server clock). */
+  listEnteredAt: string;
   createdBy: string;
   assignees: CardAssignee[];
   labels: Label[];
   checklist: ChecklistItem[];
+}
+
+/** One entry in a card's move history timeline. */
+export interface CardMove {
+  id: string;
+  cardId: string;
+  boardId: string;
+  /** Null for the creation entry. */
+  fromListId: string | null;
+  fromListTitle: string | null;
+  toListId: string | null;
+  toListTitle: string;
+  movedAt: string;
+  movedBy: string;
+  movedByName: string;
 }
 
 export interface BoardList extends KanbanList {
@@ -252,6 +269,7 @@ export type ActivityType =
   | 'card.created'
   | 'card.updated'
   | 'card.moved'
+  | 'cards.bulk_moved'
   | 'card.deleted'
   | 'comment.created';
 
@@ -827,6 +845,21 @@ export const moveCardInputSchema = z.object({
   baseVersion: z.number().int().min(1),
 });
 
+export const bulkMoveCardsInputSchema = z.object({
+  toListId: id,
+  /** Optional narrowing of the source list's cards. */
+  filter: z
+    .object({
+      labelId: id.optional(),
+      assigneeId: id.optional(),
+    })
+    .nullish(),
+});
+
+export const undoCardMovesInputSchema = z.object({
+  moveIds: z.array(id).min(1).max(200),
+});
+
 export const createCommentInputSchema = z.object({
   body: z.string().trim().min(1).max(5_000),
 });
@@ -854,6 +887,8 @@ export type MoveListInput = z.infer<typeof moveListInputSchema>;
 export type CreateCardInput = z.infer<typeof createCardInputSchema>;
 export type UpdateCardInput = z.infer<typeof updateCardInputSchema>;
 export type MoveCardInput = z.infer<typeof moveCardInputSchema>;
+export type BulkMoveCardsInput = z.infer<typeof bulkMoveCardsInputSchema>;
+export type UndoCardMovesInput = z.infer<typeof undoCardMovesInputSchema>;
 export type CreateCommentInput = z.infer<typeof createCommentInputSchema>;
 export type CreateLabelInput = z.infer<typeof createLabelInputSchema>;
 export type UpdateLabelInput = z.infer<typeof updateLabelInputSchema>;
@@ -900,6 +935,14 @@ export type ServerMessage =
       type: 'card.moved';
       boardId: string;
       card: Card;
+      fromListId: string;
+      toListId: string;
+      actor: Actor;
+    }
+  | {
+      type: 'cards.moved';
+      boardId: string;
+      cards: Card[];
       fromListId: string;
       toListId: string;
       actor: Actor;

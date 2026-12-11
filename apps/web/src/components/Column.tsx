@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useRef,
   useState,
   type FormEvent,
@@ -10,7 +11,7 @@ import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-
 import { CSS } from '@dnd-kit/utilities';
 import type { BoardList } from '@pulseboard/shared';
 import { CardTile } from './CardTile';
-import { GripIcon, PlusIcon, TrashIcon, XIcon } from './icons';
+import { GripIcon, MoreIcon, MoveIcon, PlusIcon, TrashIcon, XIcon } from './icons';
 
 const ACCENTS = [
   'from-slate-400 to-slate-500',
@@ -30,9 +31,12 @@ interface ColumnProps {
   filtered?: boolean;
   readOnly?: boolean;
   onOpenCard: (cardId: string) => void;
+  onCardActions?: (cardId: string) => void;
+  onCardMoveTo?: (cardId: string) => void;
   onCreateCard: (listId: string, title: string) => Promise<void>;
   onRenameList: (listId: string, title: string) => Promise<void>;
   onRequestDeleteList: (list: BoardList) => void;
+  onRequestBulkMove: (list: BoardList) => void;
 }
 
 export function Column({
@@ -44,9 +48,12 @@ export function Column({
   filtered = false,
   readOnly = false,
   onOpenCard,
+  onCardActions,
+  onCardMoveTo,
   onCreateCard,
   onRenameList,
   onRequestDeleteList,
+  onRequestBulkMove,
 }: ColumnProps) {
   const {
     attributes,
@@ -74,6 +81,24 @@ export function Column({
   const [composerOpen, setComposerOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [creating, setCreating] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false);
+    };
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [menuOpen]);
 
   const accent = ACCENTS[index % ACCENTS.length]!;
 
@@ -232,17 +257,57 @@ export function Column({
           </div>
         </div>
 
-        <button
-          type="button"
-          className={`btn-icon -mr-1.5 h-8 w-8 shrink-0 transition hover:text-rose-300 max-sm:opacity-100 sm:opacity-0 sm:group-hover/col:opacity-100 sm:focus-visible:opacity-100 ${
-            readOnly ? 'hidden' : ''
-          }`}
-          title="Delete list"
-          onPointerDown={(event) => event.stopPropagation()}
-          onClick={() => onRequestDeleteList(list)}
-        >
-          <TrashIcon className="h-3.5 w-3.5" />
-        </button>
+        {readOnly ? null : (
+          <div
+            ref={menuRef}
+            className="relative -mr-1.5 shrink-0"
+            onPointerDown={(event) => event.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="btn-icon h-8 w-8 transition max-sm:opacity-100 sm:opacity-0 sm:group-hover/col:opacity-100 sm:focus-visible:opacity-100"
+              title="List actions"
+              aria-label={`List actions for ${list.title}`}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((open) => !open)}
+            >
+              <MoreIcon className="h-4 w-4" />
+            </button>
+            {menuOpen ? (
+              <div
+                role="menu"
+                className="animate-scale-in absolute right-0 top-9 z-20 w-48 rounded-xl border border-white/10 bg-ink-800/95 p-1 shadow-2xl shadow-ink-950/70 backdrop-blur-xl"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={list.cards.length === 0}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onRequestBulkMove(list);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] font-medium text-slate-200 transition hover:bg-white/[0.06] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <MoveIcon className="h-3.5 w-3.5 text-slate-500" />
+                  Move all cards…
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onRequestDeleteList(list);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] font-medium text-rose-300 transition hover:bg-rose-400/10"
+                >
+                  <TrashIcon className="h-3.5 w-3.5" />
+                  Delete list
+                </button>
+              </div>
+            ) : null}
+          </div>
+        )}
       </header>
 
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain px-2.5 pb-2">
@@ -254,7 +319,10 @@ export function Column({
               creatorName={creatorName(card.createdBy)}
               editingNames={editingByCard[card.id]}
               dragDisabled={dragDisabled || readOnly}
+              readOnly={readOnly}
               onOpen={onOpenCard}
+              onActions={onCardActions}
+              onMoveTo={onCardMoveTo}
             />
           ))}
         </SortableContext>

@@ -5,9 +5,11 @@ import type {
   Board,
   BoardDetail,
   BoardShare,
+  BulkMoveCardsInput,
   Card,
   CardDetail,
   CardFilterQuery,
+  CardMove,
   Comment,
   CreateCardInput,
   CreateChecklistItemInput,
@@ -26,6 +28,7 @@ import type {
   MoveListInput,
   RegisterInput,
   SignupMode,
+  UndoCardMovesInput,
   UpdateCardInput,
   UpdateChecklistItemInput,
   UpdateLabelInput,
@@ -308,10 +311,25 @@ export const api = {
     }).then((r) => r.card),
 
   moveCard: (cardId: string, input: MoveCardInput) =>
-    request<{ card: Card }>(`/api/cards/${cardId}/move`, {
+    request<{ card: Card; moveId: string | null }>(`/api/cards/${cardId}/move`, {
       method: 'POST',
       body: JSON.stringify(input),
-    }).then((r) => r.card),
+    }),
+
+  bulkMoveCards: (listId: string, input: BulkMoveCardsInput) =>
+    request<{ cards: Card[]; moveIds: string[]; count: number }>(
+      `/api/lists/${listId}/cards/bulk-move`,
+      { method: 'POST', body: JSON.stringify(input) },
+    ),
+
+  undoCardMoves: (input: UndoCardMovesInput) =>
+    request<{ cards: Card[] }>('/api/card-moves/undo', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }).then((r) => r.cards),
+
+  getCardMoves: (cardId: string) =>
+    request<{ moves: CardMove[] }>(`/api/cards/${cardId}/moves`).then((r) => r.moves),
 
   deleteCard: (cardId: string) =>
     request<{ ok: true }>(`/api/cards/${cardId}`, { method: 'DELETE' }),

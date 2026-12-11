@@ -5,6 +5,7 @@ import {
   pgTable,
   primaryKey,
   text,
+  timestamp,
 } from 'drizzle-orm/pg-core';
 
 // Timestamps and date-only values are stored as ISO-8601 text on purpose.
@@ -154,6 +155,14 @@ export const cards = pgTable(
     version: integer('version').notNull().default(1),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
+    /**
+     * When the card entered its current list. Unlike the other timestamps this
+     * is a real timestamptz so `DEFAULT now()` can backfill safely and moves
+     * can be compared/ordered by the database clock.
+     */
+    listEnteredAt: timestamp('list_entered_at', { withTimezone: true, mode: 'string' })
+      .notNull()
+      .defaultNow(),
     createdBy: text('created_by')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
@@ -161,6 +170,38 @@ export const cards = pgTable(
   (t) => [
     index('cards_list_idx').on(t.listId, t.rank),
     index('cards_board_idx').on(t.boardId),
+  ],
+);
+
+/**
+ * Append-only card movement history. The creation entry has a null
+ * `from_list_id`; every move (drag, move-to, bulk, undo) adds a row. Titles are
+ * snapshotted so the timeline survives a list rename or deletion.
+ */
+export const cardMoves = pgTable(
+  'card_moves',
+  {
+    id: text('id').primaryKey(),
+    cardId: text('card_id')
+      .notNull()
+      .references(() => cards.id, { onDelete: 'cascade' }),
+    boardId: text('board_id')
+      .notNull()
+      .references(() => boards.id, { onDelete: 'cascade' }),
+    fromListId: text('from_list_id').references(() => lists.id, { onDelete: 'set null' }),
+    fromListTitle: text('from_list_title'),
+    toListId: text('to_list_id').references(() => lists.id, { onDelete: 'set null' }),
+    toListTitle: text('to_list_title').notNull(),
+    /** The card's list_entered_at before this move, restored by undo. */
+    prevListEnteredAt: timestamp('prev_list_entered_at', { withTimezone: true, mode: 'string' }),
+    movedAt: timestamp('moved_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+    movedBy: text('moved_by')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+  },
+  (t) => [
+    index('card_moves_card_idx').on(t.cardId, t.movedAt),
+    index('card_moves_board_idx').on(t.boardId, t.movedAt),
   ],
 );
 

@@ -6,6 +6,7 @@ import pg from 'pg';
 import * as schema from './schema';
 
 export type DB = NodePgDatabase<typeof schema>;
+export type Tx = Parameters<Parameters<DB['transaction']>[0]>[0];
 export type Pool = pg.Pool;
 
 export interface DbHandle {

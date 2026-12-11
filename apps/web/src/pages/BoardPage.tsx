@@ -42,6 +42,8 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { useBoardSocket } from '../realtime/useBoardSocket';
 import {
+  bulkMoveOptimistic,
+  cardMatchesFilter,
   findCard,
   moveCardOptimistic,
   removeCard,
@@ -52,11 +54,13 @@ import {
   upsertCard,
   upsertLabel,
   upsertList,
+  type CardMoveFilter,
 } from '../lib/boardCache';
 import { Avatar, PresenceStack } from '../components/Avatar';
 import { ConnectionBadge } from '../components/ConnectionBadge';
 import { Column } from '../components/Column';
 import { CardDrawer } from '../components/CardDrawer';
+import { BulkMoveDialog, CardActionsSheet, ListPickerDialog, UndoBar } from '../components/CardMoveDialogs';
 import { ActivityFeed } from '../components/ActivityFeed';
 import { BoardFilters, EMPTY_FILTERS, type BoardFilterState } from '../components/BoardFilters';
 import { LabelSettings } from '../components/LabelSettings';
@@ -336,6 +340,10 @@ export default function BoardPage() {
   );
   const [cursorsOn, setCursorsOn] = useState(false);
   const [listToDelete, setListToDelete] = useState<BoardList | null>(null);
+  const [cardActionsId, setCardActionsId] = useState<string | null>(null);
+  const [movePickerId, setMovePickerId] = useState<string | null>(null);
+  const [bulkListId, setBulkListId] = useState<string | null>(null);
+  const [undo, setUndo] = useState<{ ids: string[]; message: string } | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
   const lastCursorSentRef = useRef(0);
 
@@ -483,11 +491,91 @@ export default function BoardPage() {
       }
       push('error', errorMessage(error, 'Could not move the card'));
     },
-    onSuccess: (card) => {
+    onSuccess: (result, input) => {
       qc.setQueryData<BoardDetail>(boardKey, (current) =>
-        current ? upsertCard(current, card) : current,
+        current ? upsertCard(current, result.card) : current,
       );
+      qc.invalidateQueries({ queryKey: ['card-moves', result.card.id] });
+      qc.invalidateQueries({ queryKey: ['board-filter', boardId ?? ''] });
+      if (result.moveId) {
+        const listTitle =
+          qc
+            .getQueryData<BoardDetail>(boardKey)
+            ?.lists.find((list) => list.id === input.toListId)?.title ?? 'another list';
+        setUndo({
+          ids: [result.moveId],
+          message: `Moved “${result.card.title}” to ${listTitle}`,
+        });
+      }
     },
+  });
+
+  const bulkMove = useMutation({
+    mutationFn: (input: { listId: string; toListId: string; filter?: CardMoveFilter }) =>
+      api.bulkMoveCards(input.listId, {
+        toListId: input.toListId,
+        filter: input.filter ?? null,
+      }),
+    onMutate: async (input) => {
+      await qc.cancelQueries({ queryKey: boardKey });
+      const previous = qc.getQueryData<BoardDetail>(boardKey);
+      if (previous) {
+        const source = previous.lists.find((list) => list.id === input.listId);
+        const ids = new Set(
+          (source?.cards ?? [])
+            .filter((card) => cardMatchesFilter(card, input.filter))
+            .map((card) => card.id),
+        );
+        qc.setQueryData<BoardDetail>(
+          boardKey,
+          bulkMoveOptimistic(previous, input.listId, input.toListId, ids),
+        );
+      }
+      return { previous };
+    },
+    onError: (error, _input, context) => {
+      if (context?.previous) qc.setQueryData(boardKey, context.previous);
+      push('error', errorMessage(error, 'Could not move the cards'));
+    },
+    onSuccess: (result, input) => {
+      qc.setQueryData<BoardDetail>(boardKey, (current) =>
+        current ? result.cards.reduce((snapshot, card) => upsertCard(snapshot, card), current) : current,
+      );
+      for (const card of result.cards) {
+        qc.invalidateQueries({ queryKey: ['card-moves', card.id] });
+      }
+      qc.invalidateQueries({ queryKey: ['board-filter', boardId ?? ''] });
+      setBulkListId(null);
+      if (result.moveIds.length > 0) {
+        const listTitle =
+          qc
+            .getQueryData<BoardDetail>(boardKey)
+            ?.lists.find((list) => list.id === input.toListId)?.title ?? 'another list';
+        setUndo({
+          ids: result.moveIds,
+          message: `Moved ${result.count} card${result.count === 1 ? '' : 's'} to ${listTitle}`,
+        });
+      } else {
+        push('info', 'No cards matched — nothing was moved.');
+      }
+    },
+  });
+
+  const undoMoves = useMutation({
+    mutationFn: (ids: string[]) => api.undoCardMoves({ moveIds: ids }),
+    onSuccess: (cards) => {
+      qc.setQueryData<BoardDetail>(boardKey, (current) =>
+        current ? cards.reduce((snapshot, card) => upsertCard(snapshot, card), current) : current,
+      );
+      for (const card of cards) qc.invalidateQueries({ queryKey: ['card-moves', card.id] });
+      qc.invalidateQueries({ queryKey: ['board-filter', boardId ?? ''] });
+      push('success', cards.length === 1 ? 'Move undone' : 'Moves undone');
+    },
+    onError: (error) => {
+      push('error', errorMessage(error, 'Could not undo the move'));
+      qc.invalidateQueries({ queryKey: boardKey });
+    },
+    onSettled: () => setUndo(null),
   });
 
   const createLabel = useMutation({
@@ -534,6 +622,33 @@ export default function BoardPage() {
   });
 
   /* ------------------------------------------------------------------ */
+  /* Undo                                                                */
+  /* ------------------------------------------------------------------ */
+
+  useEffect(() => {
+    if (!undo) return;
+    const timer = window.setTimeout(() => setUndo(null), 8_000);
+    return () => window.clearTimeout(timer);
+  }, [undo]);
+
+  useEffect(() => {
+    if (!undo) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) return;
+      if (event.key.toLowerCase() !== 'z') return;
+      const target = event.target as HTMLElement | null;
+      // Leave native undo alone while typing.
+      if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) {
+        return;
+      }
+      event.preventDefault();
+      undoMoves.mutate(undo.ids);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [undo, undoMoves]);
+
+  /* ------------------------------------------------------------------ */
   /* Realtime                                                            */
   /* ------------------------------------------------------------------ */
 
@@ -551,6 +666,21 @@ export default function BoardPage() {
               ? { ...current, card: message.card }
               : current,
           );
+          qc.invalidateQueries({ queryKey: ['board-filter', boardId ?? ''] });
+          if (message.type === 'card.moved') {
+            qc.invalidateQueries({ queryKey: ['card-moves', message.card.id] });
+          }
+          break;
+        }
+        case 'cards.moved': {
+          qc.setQueryData<BoardDetail>(boardKey, (current) =>
+            current
+              ? message.cards.reduce((snapshot, card) => upsertCard(snapshot, card), current)
+              : current,
+          );
+          for (const card of message.cards) {
+            qc.invalidateQueries({ queryKey: ['card-moves', card.id] });
+          }
           qc.invalidateQueries({ queryKey: ['board-filter', boardId ?? ''] });
           break;
         }
@@ -920,10 +1050,50 @@ export default function BoardPage() {
     }
   };
 
+  const performMoveToList = (cardId: string, toListId: string) => {
+    const source = board ? findCard(board, cardId) : undefined;
+    setMovePickerId(null);
+    setCardActionsId(null);
+    if (!source) return;
+    moveCard.mutate({ cardId, toListId, baseVersion: source.version });
+  };
+
+  /** Reorder by one slot using the same move API as drag and drop. */
+  const moveCardWithinList = (cardId: string, direction: -1 | 1) => {
+    setCardActionsId(null);
+    if (!board) return;
+    const list = board.lists.find((item) => item.cards.some((card) => card.id === cardId));
+    if (!list) return;
+    const index = list.cards.findIndex((card) => card.id === cardId);
+    const insertAt = index + direction;
+    if (insertAt < 0 || insertAt >= list.cards.length) return;
+    const rest = list.cards.filter((card) => card.id !== cardId);
+    const prevCardId = insertAt > 0 ? rest[insertAt - 1]!.id : null;
+    const nextCardId = insertAt < rest.length ? rest[insertAt]!.id : null;
+    const card = list.cards[index]!;
+    moveCard.mutate({
+      cardId,
+      toListId: list.id,
+      prevCardId,
+      nextCardId,
+      baseVersion: card.version,
+    });
+  };
+
   const memberName = useCallback(
     (userId: string) => board?.members.find((member) => member.id === userId)?.displayName ?? '',
     [board],
   );
+
+  const actionsCard = board && cardActionsId ? findCard(board, cardActionsId) : undefined;
+  const actionsList =
+    board && actionsCard ? board.lists.find((list) => list.id === actionsCard.listId) : undefined;
+  const actionsIndex =
+    actionsCard && actionsList
+      ? actionsList.cards.findIndex((card) => card.id === actionsCard.id)
+      : -1;
+  const movePickerCard = board && movePickerId ? findCard(board, movePickerId) : undefined;
+  const bulkList = board && bulkListId ? (board.lists.find((list) => list.id === bulkListId) ?? null) : null;
 
   /* ------------------------------------------------------------------ */
   /* Render                                                              */
@@ -1175,9 +1345,12 @@ export default function BoardPage() {
                     filtered={filtersActive}
                     readOnly={!canEdit}
                     onOpenCard={setOpenCardId}
+                    onCardActions={canEdit ? setCardActionsId : undefined}
+                    onCardMoveTo={canEdit ? setMovePickerId : undefined}
                     onCreateCard={handleCreateCard}
                     onRenameList={handleRenameList}
                     onRequestDeleteList={setListToDelete}
+                    onRequestBulkMove={(target) => setBulkListId(target.id)}
                   />
                 ))}
               </SortableContext>
@@ -1240,6 +1413,61 @@ export default function BoardPage() {
         onConfirm={() => {
           if (listToDelete) deleteList.mutate(listToDelete.id);
         }}
+      />
+
+      {actionsCard && actionsList ? (
+        <CardActionsSheet
+          open
+          cardTitle={actionsCard.title}
+          listTitle={actionsList.title}
+          canMoveUp={actionsIndex > 0}
+          canMoveDown={actionsIndex >= 0 && actionsIndex < actionsList.cards.length - 1}
+          onMoveTo={() => {
+            setCardActionsId(null);
+            setMovePickerId(actionsCard.id);
+          }}
+          onMoveUp={() => moveCardWithinList(actionsCard.id, -1)}
+          onMoveDown={() => moveCardWithinList(actionsCard.id, 1)}
+          onClose={() => setCardActionsId(null)}
+        />
+      ) : null}
+
+      {movePickerCard ? (
+        <ListPickerDialog
+          open
+          cardTitle={movePickerCard.title}
+          lists={board.lists}
+          currentListId={movePickerCard.listId}
+          onPick={(listId) => performMoveToList(movePickerCard.id, listId)}
+          onClose={() => setMovePickerId(null)}
+        />
+      ) : null}
+
+      {bulkList ? (
+        <BulkMoveDialog
+          key={bulkList.id}
+          open
+          source={bulkList}
+          lists={board.lists}
+          labels={board.labels}
+          members={board.members}
+          busy={bulkMove.isPending}
+          onConfirm={({ toListId, filter }) =>
+            bulkMove.mutate({ listId: bulkList.id, toListId, filter })
+          }
+          onClose={() => {
+            if (!bulkMove.isPending) setBulkListId(null);
+          }}
+        />
+      ) : null}
+
+      <UndoBar
+        message={undo?.message ?? null}
+        busy={undoMoves.isPending}
+        onUndo={() => {
+          if (undo) undoMoves.mutate(undo.ids);
+        }}
+        onDismiss={() => setUndo(null)}
       />
     </div>
   );

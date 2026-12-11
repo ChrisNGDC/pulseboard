@@ -25,6 +25,30 @@ export const MenuIcon = (p: IconProps) => (
   </Svg>
 );
 
+export const MoreIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="5.5" cy="12" r="1.1" fill="currentColor" stroke="none" />
+    <circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none" />
+    <circle cx="18.5" cy="12" r="1.1" fill="currentColor" stroke="none" />
+  </Svg>
+);
+
+export const UndoIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M9 14 4 9l5-5" />
+    <path d="M4 9h9a6 6 0 0 1 6 6v1" />
+  </Svg>
+);
+
+export const MoveIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M5 9V6a1 1 0 0 1 1-1h10" />
+    <path d="m13 2 3 3-3 3" />
+    <path d="M19 15v3a1 1 0 0 1-1 1H8" />
+    <path d="m11 22-3-3 3-3" />
+  </Svg>
+);
+
 export const PlusIcon = (p: IconProps) => (
   <Svg {...p}>
     <path d="M12 5v14M5 12h14" />

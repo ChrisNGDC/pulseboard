@@ -15,6 +15,7 @@ import { adminRoutes } from './routes/admin';
 import { authRoutes } from './routes/auth';
 import { boardRoutes } from './routes/boards';
 import { cardMetaRoutes } from './routes/cardMeta';
+import { cardMoveRoutes } from './routes/cardMoves';
 import { cardRoutes } from './routes/cards';
 import { checklistRoutes } from './routes/checklists';
 import { listRoutes } from './routes/lists';
@@ -231,6 +232,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
   await app.register(async (scope) => boardRoutes(scope));
   await app.register(async (scope) => listRoutes(scope));
   await app.register(async (scope) => cardRoutes(scope));
+  await app.register(async (scope) => cardMoveRoutes(scope));
   await app.register(async (scope) => cardMetaRoutes(scope));
   await app.register(async (scope) => checklistRoutes(scope));
   await app.register(async (scope) => realtimeRoutes(scope));

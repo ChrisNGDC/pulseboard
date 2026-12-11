@@ -3,6 +3,21 @@ import type { BoardDetail, Card, CardDetail, Comment, Label } from '@pulseboard/
 const byRank = (a: { rank: string }, b: { rank: string }): number =>
   a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0;
 
+export interface CardMoveFilter {
+  labelId?: string;
+  assigneeId?: string;
+}
+
+/** Matches the server-side filter used by the bulk move endpoint. */
+export function cardMatchesFilter(card: Card, filter?: CardMoveFilter | null): boolean {
+  if (!filter) return true;
+  if (filter.labelId && !card.labels.some((label) => label.id === filter.labelId)) return false;
+  if (filter.assigneeId && !card.assignees.some((user) => user.id === filter.assigneeId)) {
+    return false;
+  }
+  return true;
+}
+
 export function findCard(board: BoardDetail, cardId: string): Card | undefined {
   for (const list of board.lists) {
     const card = list.cards.find((c) => c.id === cardId);
@@ -128,8 +143,47 @@ export function moveCardOptimistic(
     if (i >= 0) index = i;
   }
 
-  const moved: Card = { ...card, listId: toListId, version: card.version + 1 };
+  const moved: Card = {
+    ...card,
+    listId: toListId,
+    listEnteredAt:
+      card.listId === toListId ? card.listEnteredAt : new Date().toISOString(),
+    version: card.version + 1,
+  };
   target.cards = [...target.cards.slice(0, index), moved, ...target.cards.slice(index)];
+
+  return { ...board, lists };
+}
+
+/**
+ * Move every card in `cardIds` from one list to the end of another, keeping
+ * their relative order. Mirrors the server's bulk move transaction.
+ */
+export function bulkMoveOptimistic(
+  board: BoardDetail,
+  fromListId: string,
+  toListId: string,
+  cardIds: Set<string>,
+): BoardDetail {
+  const source = board.lists.find((list) => list.id === fromListId);
+  const target = board.lists.find((list) => list.id === toListId);
+  if (!source || !target) return board;
+
+  const now = new Date().toISOString();
+  const moving = source.cards
+    .filter((card) => cardIds.has(card.id))
+    .map((card) => ({ ...card, listId: toListId, listEnteredAt: now, version: card.version + 1 }));
+  if (moving.length === 0) return board;
+
+  const lists = board.lists.map((list) => {
+    if (list.id === fromListId) {
+      return { ...list, cards: list.cards.filter((card) => !cardIds.has(card.id)) };
+    }
+    if (list.id === toListId) {
+      return { ...list, cards: [...list.cards, ...moving] };
+    }
+    return list;
+  });
 
   return { ...board, lists };
 }

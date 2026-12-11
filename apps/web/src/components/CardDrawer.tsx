@@ -79,6 +79,14 @@ export function CardDrawer({
   });
   const detail = detailQuery.data;
 
+  // Loaded only while the drawer is open, so board reads stay cheap.
+  const movesQuery = useQuery({
+    queryKey: ['card-moves', cardId],
+    queryFn: () => api.getCardMoves(cardId),
+    staleTime: 10_000,
+  });
+  const moves = movesQuery.data ?? [];
+
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [baseline, setBaseline] = useState<{ title: string; description: string } | null>(null);
@@ -738,6 +746,60 @@ export function CardDrawer({
                     </div>
                   </div>
                 </div>
+              </section>
+
+              <section className="mt-7">
+                <div className="flex items-center gap-2">
+                  <ClockIcon className="h-4 w-4 text-slate-500" />
+                  <h3 className="text-[12.5px] font-semibold text-slate-200">History</h3>
+                </div>
+                {movesQuery.isPending ? (
+                  <div className="mt-3 space-y-2">
+                    {[0, 1].map((i) => (
+                      <div key={i} className="h-8 animate-pulse rounded-lg bg-white/[0.03]" />
+                    ))}
+                  </div>
+                ) : movesQuery.isError ? (
+                  <p className="mt-2 text-[11.5px] text-slate-500">History could not be loaded.</p>
+                ) : moves.length === 0 ? (
+                  <p className="mt-2 text-[11.5px] text-slate-500">No history yet.</p>
+                ) : (
+                  <ol className="mt-3 space-y-2.5">
+                    {moves.map((move) => (
+                      <li key={move.id} className="flex gap-2.5">
+                        <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-400/60" />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[12px] leading-relaxed text-slate-400">
+                            {move.fromListId ? (
+                              <>
+                                moved to{' '}
+                                <span className="font-medium text-slate-200">
+                                  {move.toListTitle}
+                                </span>
+                                {move.fromListTitle ? (
+                                  <span className="text-slate-500"> from {move.fromListTitle}</span>
+                                ) : null}
+                              </>
+                            ) : (
+                              <>
+                                created in{' '}
+                                <span className="font-medium text-slate-200">
+                                  {move.toListTitle}
+                                </span>
+                              </>
+                            )}
+                          </p>
+                          <p
+                            className="text-[10.5px] text-slate-600"
+                            title={new Date(move.movedAt).toLocaleString()}
+                          >
+                            {move.movedByName} · {relativeTime(move.movedAt)}
+                          </p>
+                        </div>
+                      </li>
+                    ))}
+                  </ol>
+                )}
               </section>
 
               <section className="mt-7">
